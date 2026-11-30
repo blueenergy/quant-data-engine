@@ -570,6 +570,29 @@ def test_full_market_json_defaults_when_intervals_omitted(tmp_path):
     assert cfg.refresh == 3600
 
 
+def test_full_market_json_explicit_refresh_survives_cli_merge(tmp_path):
+    """refresh=60 equals the targeted default; it must not be mistaken for 'unset'."""
+    config_path = tmp_path / "miniqmt_bridge.json"
+    config_path.write_text(
+        '{"universe": {"mode": "full_market"}, "refresh": 60}',
+        encoding="utf-8",
+    )
+
+    cfg = BridgeConfig.from_json(config_path).merge_cli(Namespace())
+
+    assert cfg.refresh == 60
+    assert cfg.daily_k_interval == 60.0
+
+
+def test_full_market_omitted_refresh_still_gets_default_after_cli_merge(tmp_path):
+    config_path = tmp_path / "miniqmt_bridge.json"
+    config_path.write_text('{"universe": {"mode": "full_market"}}', encoding="utf-8")
+
+    cfg = BridgeConfig.from_json(config_path).merge_cli(Namespace())
+
+    assert cfg.refresh == 3600
+
+
 def test_symbol_universe_full_market_uses_stock_info():
     data_db = _Db({"stock_info": _Collection([{"ts_code": "000001.SZ"}, {"symbol": "600000.SH"}])})
     universe = SymbolUniverse(

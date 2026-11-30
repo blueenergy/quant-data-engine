@@ -158,6 +158,11 @@ class BridgeConfig:
     shadow_mode: bool = False
     require_listed_from_db: bool = False
     universe: UniverseConfig = field(default_factory=UniverseConfig)
+    # Keys the JSON explicitly carried. Full-market defaults only fill fields
+    # the user did not set; without this, an explicit value equal to the
+    # targeted default (refresh=60) was silently rewritten to the full-market
+    # default (3600).
+    explicit_keys: tuple[str, ...] = ()
 
     @classmethod
     def from_json(cls, path: str | Path) -> "BridgeConfig":
@@ -241,11 +246,12 @@ class BridgeConfig:
             shadow_mode=bool(raw.get("shadow_mode", cfg.shadow_mode)),
             require_listed_from_db=bool(raw.get("require_listed_from_db", cfg.require_listed_from_db)),
             universe=universe,
+            explicit_keys=tuple(sorted(str(key) for key in raw.keys())),
         ).validate()
 
     def merge_cli(self, args: Namespace) -> "BridgeConfig":
         updates: dict[str, Any] = {}
-        overridden: set[str] = set()
+        overridden: set[str] = set(self.explicit_keys)
         if hasattr(args, "mongo_uri") and args.mongo_uri is not None:
             updates["mongo_uri"] = _clean_optional(args.mongo_uri)
         if hasattr(args, "sync_uri") and args.sync_uri is not None:
