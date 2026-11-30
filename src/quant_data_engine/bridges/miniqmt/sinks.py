@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Mapping, Optional, Sequence
+from typing import Any, Callable, Mapping, Optional, Sequence
 from zoneinfo import ZoneInfo
 
 from quant_data_engine.utils.ingestion_job import record_ingestion_run
@@ -12,6 +12,26 @@ from .constants import SOURCE_MODE, SOURCE_TAG, TASK_TYPE
 from .universe import normalize_symbol
 
 CN_TZ = ZoneInfo("Asia/Shanghai")
+
+# 0.001 tick fund / convertible prefixes -- same table as price_precision.py.
+_ETF_PREFIXES = ("15", "16", "18", "50", "51", "52", "56", "58")
+_CONVERTIBLE_PREFIXES = ("11", "12", "13")
+
+
+def asset_type_for_symbol(symbol: Any, *, listed_stock: Optional[bool]) -> str:
+    """Classify a symbol for the snapshot document.
+
+    ``listed_stock`` comes from the universe and is authoritative; ``None``
+    (targeted configs without a filter) falls back to the prefix table.
+    """
+    code = str(symbol or "").strip().upper().rsplit(".", 1)[0]
+    if code.startswith(_ETF_PREFIXES):
+        return "etf"
+    if code.startswith(_CONVERTIBLE_PREFIXES):
+        return "convertible"
+    if listed_stock is False:
+        return "other"
+    return "stock"
 
 
 def _num(value: Any) -> Optional[float]:
@@ -140,6 +160,7 @@ class RealtimeDailyKSink:
         source_mode: str = SOURCE_MODE,
         task_type: str = TASK_TYPE,
         enable_derivatives: bool = False,
+        daily_symbol_filter: Optional[Callable[[str], bool]] = None,
         record_runs: bool = True,
         record_func: Any = record_ingestion_run,
         postprocess_func: Any = None,
@@ -151,6 +172,9 @@ class RealtimeDailyKSink:
         self.source_mode = source_mode
         self.task_type = task_type
         self.enable_derivatives = enable_derivatives
+        # ``volume_price`` stays stocks-only; the realtime-latest collection
+        # takes every quoted symbol (watchlist ETFs included).
+        self.daily_symbol_filter = daily_symbol_filter
         self.record_runs = record_runs
         self.record_func = record_func
         self.postprocess_func = postprocess_func
@@ -195,6 +219,21 @@ class RealtimeDailyKSink:
             if record:
                 records.append(record)
 
+        daily_records: list[dict[str, Any]] = []
+        for record in records:
+            listed_stock = None
+            if self.daily_symbol_filter is not None:
+                try:
+                    listed_stock = bool(self.daily_symbol_filter(record["symbol"]))
+                except Exception:
+                    # Never let a broken filter pollute volume_price.
+                    listed_stock = False
+            record["asset_type"] = asset_type_for_symbol(
+                record["symbol"], listed_stock=listed_stock
+            )
+            if listed_stock is None or listed_stock:
+                daily_records.append(record)
+
         if self.enable_derivatives and self.settings is not None:
             postprocess = self.postprocess_func
             if postprocess is None:
@@ -206,7 +245,9 @@ class RealtimeDailyKSink:
             post = postprocess(
                 settings=self.settings,
                 repo=self.repo,
-                records=records,
+                records=daily_records,
+                latest_records=records,
+                coverage_records=records,
                 trade_date=trade_date,
                 snapshot_time=snapshot_time,
                 expected_symbols=len(symbols),
@@ -224,7 +265,7 @@ class RealtimeDailyKSink:
             self._last_write_ts = now.timestamp()
             return result
 
-        daily_changed = self.repo.upsert_daily(records) if records else 0
+        daily_changed = self.repo.upsert_daily(daily_records) if daily_records else 0
         latest_changed = self.repo.upsert_realtime_latest(records) if records else 0
         result = SinkResult(
             records=records,

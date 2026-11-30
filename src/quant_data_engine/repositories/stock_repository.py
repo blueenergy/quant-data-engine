@@ -327,6 +327,9 @@ class StockRepository:
             universe_type = r.get("universe_type")
             if universe_type:
                 doc["universe_type"] = universe_type
+            asset_type = r.get("asset_type")
+            if asset_type:
+                doc["asset_type"] = asset_type
             ops.append(
                 UpdateOne(
                     {"symbol": symbol},

@@ -235,7 +235,9 @@ def post_realtime_daily_k_snapshot(
     *,
     settings: Any,
     records: Sequence[Dict[str, Any]],
-    trade_date: str,
+    latest_records: Optional[Sequence[Dict[str, Any]]] = None,
+    coverage_records: Optional[Sequence[Dict[str, Any]]] = None,
+    trade_date: str = "",
     snapshot_time: str,
     expected_symbols: int,
     source_mode: str,
@@ -257,17 +259,26 @@ def post_realtime_daily_k_snapshot(
     trigger_t0_func: Callable[..., None] = trigger_intraday_t0_signals,
     trigger_insight_func: Callable[..., None] = trigger_market_insights,
 ) -> RealtimeDailyKPostResult:
-    """Upsert snapshot rows (unless already written), then run full-market follow-up."""
+    """Upsert snapshot rows (unless already written), then run full-market follow-up.
+
+    ``records`` is the stocks-only set used for ``volume_price`` and every
+    full-market derivative (breadth, spectrum, sector strength).  ``latest_records``
+    may be wider (watchlist ETFs) and is what ``volume_price_realtime_latest``
+    stores.  ``coverage_records`` defaults to ``records`` and only feeds the
+    quality gate, so an ETF missing a tick still counts against coverage.
+    """
     periods = _resolve_ma_periods(ma_period, ma_periods)
     primary_period = periods[0]
+    latest_input = records if latest_records is None else latest_records
+    coverage_input = records if coverage_records is None else coverage_records
 
     if not already_upserted:
         if repo is None:
             raise ValueError("repo is required when already_upserted is false")
         daily_changed = repo.upsert_daily(records) if records else 0
-        latest_changed = repo.upsert_realtime_latest(records) if records else 0
+        latest_changed = repo.upsert_realtime_latest(latest_input) if latest_input else 0
 
-    synced_symbols = len({str(record.get("symbol")) for record in records if record.get("symbol")})
+    synced_symbols = len({str(record.get("symbol")) for record in coverage_input if record.get("symbol")})
     coverage_ratio = synced_symbols / expected_symbols if expected_symbols > 0 else 1.0
     fields_ok = field_coverage(list(records))
     sentiment: Dict[str, Any] = {"success": False, "results": [], "error": "derivatives disabled"}

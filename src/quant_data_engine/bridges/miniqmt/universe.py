@@ -62,6 +62,10 @@ class SymbolUniverse:
         self.listed_loader = listed_loader
         self.xtdata_module = xtdata_module
         self.require_listed_from_db = bool(require_listed_from_db)
+        # Snapshot of the listed A-share set from the last ``resolve()``.  The
+        # daily-K sink uses it to keep ``volume_price`` stocks-only while the
+        # realtime-latest collection also carries watchlist ETFs.
+        self._listed_symbols: set[str] = set()
 
     @property
     def universe_type(self) -> str:
@@ -73,10 +77,25 @@ class SymbolUniverse:
 
     def resolve(self) -> list[str]:
         if self.config.is_full_market:
-            return self.load_listed_a_shares()
+            listed = self.load_listed_a_shares()
+            if listed:
+                self._listed_symbols = set(listed)
+            symbols = set(listed)
+            # Full-market covers every listed stock; the auxiliary loaders add
+            # watchlist / strategy / plan symbols that are not stocks (ETFs,
+            # funds) so ``volume_price_realtime_latest`` can quote them too.
+            symbols.update(self.load_aux_symbols())
+            return sorted(symbols)
         if not self.config.auto:
             return self._normalize_many(self.config.symbols)
 
+        return sorted(self.load_aux_symbols())
+
+    def refresh(self) -> list[str]:
+        return self.resolve()
+
+    def load_aux_symbols(self) -> set[str]:
+        """Symbols from watchlists / strategies / plans / paper positions."""
         symbols: set[str] = set()
         if self.config.include_watchlists:
             symbols.update(self.load_watchlist_symbols())
@@ -88,10 +107,16 @@ class SymbolUniverse:
             symbols.update(self.load_paper_position_symbols())
         if self.config.symbols:
             symbols.update(self._normalize_many(self.config.symbols))
-        return sorted(symbols)
+        return symbols
 
-    def refresh(self) -> list[str]:
-        return self.resolve()
+    def is_listed_symbol(self, symbol: Any) -> bool:
+        """True when ``symbol`` belongs to the listed A-share stock set.
+
+        Deliberately conservative: an empty cache (``stock_info`` unavailable)
+        answers ``False``, so the daily-K sink never writes an unverified code
+        into ``volume_price``.
+        """
+        return str(symbol or "") in self._listed_symbols
 
     def load_listed_a_shares(self) -> list[str]:
         """Load the listed A-share universe for full-market snapshots.

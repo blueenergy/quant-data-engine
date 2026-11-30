@@ -583,6 +583,41 @@ def test_symbol_universe_full_market_uses_stock_info():
     assert universe.universe_type == "full_market_a_share"
 
 
+def test_symbol_universe_full_market_merges_watchlist_etf():
+    data_db = _Db({"stock_info": _Collection([{"ts_code": "000001.SZ"}])})
+    finance_db = _Db(
+        {"user_watchlists": _Collection([{"symbols": ["159766.SZ", "000001.SZ"]}])}
+    )
+    universe = SymbolUniverse(
+        finance_db=finance_db,
+        trading_db=_Db({}),
+        data_db=data_db,
+        config=UniverseConfig(mode="full_market"),
+    )
+
+    assert universe.resolve() == ["000001.SZ", "159766.SZ"]
+    assert universe.is_listed_symbol("000001.SZ") is True
+    assert universe.is_listed_symbol("159766.SZ") is False
+
+
+def test_symbol_universe_full_market_without_aux_matches_listed_set():
+    data_db = _Db({"stock_info": _Collection([{"ts_code": "000001.SZ"}, {"symbol": "600000.SH"}])})
+    universe = SymbolUniverse(
+        finance_db=_Db({}),
+        trading_db=_Db({}),
+        data_db=data_db,
+        config=UniverseConfig(
+            mode="full_market",
+            include_watchlists=False,
+            include_watchlist_strategies=False,
+            include_portfolio_plans=False,
+            include_paper_positions=False,
+        ),
+    )
+
+    assert universe.resolve() == ["000001.SZ", "600000.SH"]
+
+
 def test_symbol_universe_full_market_falls_back_to_xtdata_sectors():
     class _Xt:
         def get_stock_list_in_sector(self, sector):
@@ -652,4 +687,83 @@ def test_realtime_daily_k_sink_full_market_calls_postprocess():
     assert postprocess.call_args.kwargs["task_type"] == "a_daily_realtime_sync"
     assert postprocess.call_args.kwargs["source_mode"] == "miniqmt_full_market_daily"
     assert postprocess.call_args.kwargs["records"][0]["source_mode"] == "miniqmt_full_market_daily"
+
+
+def test_realtime_daily_k_sink_keeps_volume_price_stocks_only():
+    repo = MagicMock()
+    repo.upsert_daily.return_value = 1
+    repo.upsert_realtime_latest.return_value = 2
+    sink = RealtimeDailyKSink(
+        repo=repo,
+        write_interval=5,
+        universe_type="full_market_a_share",
+        daily_symbol_filter=lambda symbol: symbol == "000001.SZ",
+        record_runs=False,
+    )
+    now = datetime(2026, 6, 19, 10, 30, tzinfo=ZoneInfo("Asia/Shanghai"))
+
+    result = sink.process(
+        ticks={
+            "000001.SZ": {"lastPrice": 10.5, "lastClose": 10.0, "volume": 1},
+            "159766.SZ": {"lastPrice": 0.521, "lastClose": 0.52, "volume": 2},
+        },
+        symbols=["000001.SZ", "159766.SZ"],
+        now=now,
+        force=True,
+    )
+
+    assert result is not None
+    assert result.synced_symbols == 2
+    daily_records = repo.upsert_daily.call_args.args[0]
+    latest_records = repo.upsert_realtime_latest.call_args.args[0]
+    assert [record["symbol"] for record in daily_records] == ["000001.SZ"]
+    assert {record["symbol"] for record in latest_records} == {"000001.SZ", "159766.SZ"}
+    by_symbol = {record["symbol"]: record for record in latest_records}
+    assert by_symbol["000001.SZ"]["asset_type"] == "stock"
+    assert by_symbol["159766.SZ"]["asset_type"] == "etf"
+
+
+def test_realtime_daily_k_sink_full_market_passes_etfs_only_to_latest():
+    repo = MagicMock()
+    post = SimpleNamespace(daily_changed=1, latest_changed=2)
+    postprocess = MagicMock(return_value=post)
+    settings = SimpleNamespace(
+        mongo_uri="mongodb://localhost", data_db="quant_data", realtime_db="quant_realtime"
+    )
+    sink = RealtimeDailyKSink(
+        repo=repo,
+        settings=settings,
+        write_interval=60,
+        universe_type="full_market_a_share",
+        source_mode="miniqmt_full_market_daily",
+        task_type="a_daily_realtime_sync",
+        enable_derivatives=True,
+        daily_symbol_filter=lambda symbol: symbol == "000001.SZ",
+        record_runs=False,
+        postprocess_func=postprocess,
+    )
+    now = datetime(2026, 6, 19, 10, 30, tzinfo=ZoneInfo("Asia/Shanghai"))
+
+    sink.process(
+        ticks={
+            "000001.SZ": {"lastPrice": 10.5, "lastClose": 10.0, "volume": 1},
+            "159766.SZ": {"lastPrice": 0.521, "lastClose": 0.52, "volume": 2},
+        },
+        symbols=["000001.SZ", "159766.SZ"],
+        now=now,
+        force=True,
+    )
+
+    kwargs = postprocess.call_args.kwargs
+    assert [record["symbol"] for record in kwargs["records"]] == ["000001.SZ"]
+    assert {record["symbol"] for record in kwargs["latest_records"]} == {
+        "000001.SZ",
+        "159766.SZ",
+    }
+    assert {record["symbol"] for record in kwargs["coverage_records"]} == {
+        "000001.SZ",
+        "159766.SZ",
+    }
+    repo.upsert_daily.assert_not_called()
+    repo.upsert_realtime_latest.assert_not_called()
 

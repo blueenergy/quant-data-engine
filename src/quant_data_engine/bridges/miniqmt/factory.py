@@ -57,6 +57,11 @@ def create_sinks(
                 settings=settings,
                 write_interval=config.daily_k_interval,
                 universe_type=universe.universe_type,
+                # Full-market: the universe now also carries watchlist ETFs,
+                # but only listed stocks may reach volume_price.
+                daily_symbol_filter=(
+                    universe.is_listed_symbol if full_market else None
+                ),
                 source_mode=daily_mode,
                 task_type=TASK_TYPE_FULL_MARKET if full_market else TASK_TYPE,
                 enable_derivatives=full_market and not config.shadow_mode,

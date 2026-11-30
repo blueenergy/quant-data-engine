@@ -74,3 +74,62 @@ def test_post_realtime_daily_k_snapshot_writes_quality_and_triggers():
     assert recorded["fallback_decision"] == "skip_eod_allowed"
     assert client.updates
     assert [name for name, _ in triggers] == ["t0", "insight"]
+
+
+def test_post_realtime_daily_k_snapshot_splits_daily_and_latest():
+    daily_calls = []
+    latest_calls = []
+    repo = SimpleNamespace(
+        upsert_daily=lambda records: daily_calls.append(list(records)) or len(records),
+        upsert_realtime_latest=lambda records: latest_calls.append(list(records)) or len(records),
+    )
+    recorded = {}
+    settings = SimpleNamespace(
+        mongo_uri="mongodb://localhost",
+        data_db="quant_data",
+        realtime_db="quant_realtime",
+        realtime_daily_k_collection="market_spectrum_realtime_daily",
+        realtime_daily_k_min_coverage=0.5,
+        realtime_daily_k_min_field_coverage=0.5,
+    )
+    stock = {
+        "symbol": "000001.SZ",
+        "open": 10,
+        "high": 11,
+        "low": 9,
+        "close": 10.5,
+        "pre_close": 10,
+        "pct_chg": 5,
+        "volume": 1,
+        "asset_type": "stock",
+    }
+    etf = {
+        "symbol": "159766.SZ",
+        "open": 0.52,
+        "high": 0.53,
+        "low": 0.51,
+        "close": 0.521,
+        "pre_close": 0.52,
+        "pct_chg": 0.19,
+        "volume": 2,
+        "asset_type": "etf",
+    }
+
+    result = post_realtime_daily_k_snapshot(
+        settings=settings,
+        repo=repo,
+        records=[stock],
+        latest_records=[stock, etf],
+        coverage_records=[stock, etf],
+        trade_date="20260619",
+        snapshot_time="202606191030",
+        expected_symbols=2,
+        source_mode="miniqmt_full_market_daily",
+        run_derivatives=False,
+        run_triggers=False,
+        record_func=lambda *args, **kwargs: recorded.update(kwargs),
+    )
+
+    assert [record["symbol"] for record in daily_calls[0]] == ["000001.SZ"]
+    assert {record["symbol"] for record in latest_calls[0]} == {"000001.SZ", "159766.SZ"}
+    assert result.synced_symbols == 2
