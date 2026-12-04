@@ -79,6 +79,37 @@ EVENT_RULES: List[Tuple[str, str, str, int, List[str]]] = [
 EVENT_LABELS = {r[0]: r[1] for r in EVENT_RULES}
 EVENT_LABELS["other"] = "其他"
 
+# Event lifecycle: one group can contain many announcement documents.  The
+# stage lets alerts fire only on meaningful progression, not on every filing.
+EVENT_STAGE_RULES: List[Tuple[str, Tuple[str, ...]]] = [
+    ("终止", ("终止", "失败", "中止", "取消")),
+    ("完成", ("完成", "实施完毕", "结果", "过户", "注销", "解除限售", "上市流通")),
+    ("进展", ("进展", "反馈", "问询", "受理", "审核", "过会", "获批", "实施", "回复", "首次回购", "修正", "更正")),
+    ("预案", ("预案", "筹划", "拟", "计划", "方案", "提示性", "董事会审议", "申报", "预告", "预增", "预减", "预亏", "预盈", "扭亏")),
+]
+STAGE_RANKS = {"其他": 0, "预案": 1, "进展": 2, "完成": 3, "终止": 4}
+
+EVENT_GROUP_BUCKETS = {
+    "restructuring": "year",
+    "buyback": "half",
+    "increase": "half",
+    "decrease": "half",
+    "earnings_forecast": "report",
+    "penalty": "year",
+    "delisting": "year",
+    "litigation": "year",
+    "unlock": "year",
+    "contract": "quarter",
+    "equity_incentive": "year",
+    "dividend": "year",
+}
+
+ALERT_MIN_IMPORTANCE = 3
+ALERT_HOLDINGS_MIN_IMPORTANCE = 3
+ALERT_WATCHLIST_MIN_IMPORTANCE = 4
+ALERT_MAX_PER_SYMBOL = 3
+ALERT_QUERY_LIMIT = 500
+
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
 _ANNOUNCEMENT_ID_RE = re.compile(r"AN\d{12,}")
 
@@ -161,6 +192,81 @@ def classify(title: str, ann_type: str = "") -> Dict[str, Any]:
     }
 
 
+def classify_stage(title: str) -> str:
+    """Map a title to a coarse event stage."""
+    text = str(title or "")
+    for stage, keywords in EVENT_STAGE_RULES:
+        if any(kw in text for kw in keywords):
+            return stage
+    return "其他"
+
+
+def _report_period_key(title: str, ann_date: str) -> str:
+    year_match = re.search(r"(20\d{2})", title or "")
+    year = year_match.group(1) if year_match else (ann_date or "")[:4]
+    period_match = re.search(
+        r"(年度|半年度|第一季度|一季度|第三季度|三季度|前三季度)",
+        title or "",
+    )
+    if period_match:
+        token = period_match.group(1)
+        if token in ("年度",):
+            return f"{year}FY"
+        if token in ("半年度",):
+            return f"{year}H1"
+        if token in ("第一季度", "一季度"):
+            return f"{year}Q1"
+        if token in ("第三季度", "三季度", "前三季度"):
+            return f"{year}Q3"
+    m = re.match(r"(\d{4})(\d{2})(\d{2})", str(ann_date or ""))
+    if m:
+        month = int(m.group(2))
+        return f"{m.group(1)}Q{(month - 1) // 3 + 1}"
+    return str(year or "unknown")
+
+
+def event_group_key(ts_code: str, event_type: str, title: str, ann_date: str) -> str:
+    """Deterministic event bucket so re-runs and backfills agree."""
+    bucket = EVENT_GROUP_BUCKETS.get(event_type, "year")
+    if bucket == "report":
+        part = _report_period_key(title, ann_date)
+    else:
+        m = re.match(r"(\d{4})(\d{2})(\d{2})", str(ann_date or ""))
+        if not m:
+            part = "unknown"
+        elif bucket == "quarter":
+            part = f"{m.group(1)}Q{(int(m.group(2)) - 1) // 3 + 1}"
+        elif bucket == "half":
+            part = f"{m.group(1)}H{1 if int(m.group(2)) <= 6 else 2}"
+        else:
+            part = m.group(1)
+    return f"{ts_code}|{event_type}|{part}"
+
+
+VALID_CODE_PREFIXES = (
+    "000", "001", "002", "003",
+    "300", "301",
+    "600", "601", "603", "605", "688", "689",
+    "4", "8", "9",
+)
+IPO_TITLE_MARKERS = ("招股说明书", "上市审核委员会", "发行保荐书", "上市保荐书")
+
+
+def _is_company_notice(code: Any, name: Any, title: str = "", ann_type: str = "") -> bool:
+    """Exclude exchange/regulator meeting notices and IPO review documents."""
+    digits = "".join(ch for ch in str(code or "") if ch.isdigit())
+    if len(digits) != 6 or digits == "000000":
+        return False
+    if not str(name or "").strip():
+        return False
+    if not any(digits.startswith(prefix) for prefix in VALID_CODE_PREFIXES):
+        return False
+    text = f"{title} {ann_type}"
+    if any(marker in text for marker in IPO_TITLE_MARKERS):
+        return False
+    return True
+
+
 def fetch_announcements(date_yyyymmdd: str) -> List[Dict[str, Any]]:
     """Fetch all-market announcements for one date via akshare."""
     import akshare as ak
@@ -174,26 +280,35 @@ def fetch_announcements(date_yyyymmdd: str) -> List[Dict[str, Any]]:
         title = _clean_text(row.get("公告标题"))
         if not title:
             continue
+        code = row.get("代码")
+        name = _clean_text(row.get("名称"))
+        ann_type = _clean_text(row.get("公告类型"))
+        if not _is_company_notice(code, name, title, ann_type):
+            continue
         ann_date_raw = str(row.get("公告日期") or date_yyyymmdd)
         digits = "".join(ch for ch in ann_date_raw if ch.isdigit())[:8]
         ann_date = digits if len(digits) == 8 else date_yyyymmdd
-        ts_code = to_ts_code(row.get("代码"))
+        ts_code = to_ts_code(code)
         url = str(row.get("网址") or "").strip()
         ann_id = _announcement_id(url, title, ann_date)
         tag = classify(title, _clean_text(row.get("公告类型")))
+        stage = classify_stage(title)
         rows.append(
             {
                 "_id": ann_id,
                 "announcement_id": ann_id,
                 "ts_code": ts_code,
                 "symbol": to_symbol(ts_code),
-                "name": _clean_text(row.get("名称")),
+                "name": name,
                 "title": title,
                 "announcement_type": _clean_text(row.get("公告类型")),
                 "ann_date": ann_date,
                 "url": url,
                 "source": SOURCE,
                 **tag,
+                "event_stage": stage,
+                "stage_rank": STAGE_RANKS.get(stage, 0),
+                "event_group_key": event_group_key(ts_code, tag["event_type"], title, ann_date),
                 "fetched_at": datetime.now(timezone.utc),
                 "updated_at": datetime.now(timezone.utc),
             }
@@ -260,15 +375,55 @@ def load_tracked_symbols(client) -> Dict[str, str]:
     return tracked
 
 
+def _group_filter(group_key: Optional[str], ids: List[str]) -> Dict[str, Any]:
+    if group_key:
+        return {"event_group_key": group_key}
+    return {"_id": {"$in": ids}}
+
+
+def _last_alerted_rank(coll, group_key: Optional[str], ids: List[str]) -> Optional[int]:
+    query = (
+        {"event_group_key": group_key, "alerted_stage_rank": {"$exists": True}}
+        if group_key
+        else {"_id": {"$in": ids}, "alerted_stage_rank": {"$exists": True}}
+    )
+    doc = coll.find_one(query, sort=[("alerted_stage_rank", -1)])
+    if not doc:
+        return None
+    try:
+        return int(doc.get("alerted_stage_rank") or 0)
+    except (TypeError, ValueError):
+        return None
+
+
+def _apply_marks(coll, mark_specs: List[Dict[str, Any]]) -> None:
+    now = datetime.now(timezone.utc)
+    for spec in mark_specs:
+        coll.update_many(
+            spec["filter"],
+            {
+                "$set": {
+                    "alerted_at": now,
+                    "alerted_stage": spec["stage"],
+                    "alerted_stage_rank": spec["rank"],
+                }
+            },
+        )
+
+
 def build_alert(
     coll,
     tracked: Dict[str, str],
     *,
     since_date: str,
-    min_importance: int = 3,
+    min_importance: int = ALERT_MIN_IMPORTANCE,
     limit: int = 25,
-) -> Tuple[List[str], List[str]]:
-    """Return (message_lines, announcement_ids_to_mark)."""
+) -> Tuple[List[str], List[Dict[str, Any]], Dict[str, int]]:
+    """Build a digest grouped by event, with stages and per-kind thresholds.
+
+    Returns ``(lines, mark_specs, stats)``.  ``mark_specs`` are applied only
+    after a successful send, so a failed DingTalk call can retry next run.
+    """
     query = {
         "ann_date": {"$gte": since_date},
         "importance": {"$gte": min_importance},
@@ -279,26 +434,118 @@ def build_alert(
     docs = list(
         coll.find(query)
         .sort([("importance", -1), ("ann_date", -1)])
-        .limit(limit)
+        .limit(ALERT_QUERY_LIMIT)
     )
-    if not docs:
-        return [], []
+    stats = {
+        "docs": len(docs),
+        "selected_events": 0,
+        "suppressed_watchlist": 0,
+        "suppressed_stage": 0,
+        "deferred_cap": 0,
+        "deferred_limit": 0,
+    }
+    mark_specs: List[Dict[str, Any]] = []
+
+    groups: Dict[str, Dict[str, Any]] = {}
+    for doc in docs:
+        kind = tracked.get(doc["ts_code"])
+        importance = int(doc.get("importance") or 0)
+        if kind == "自选" and importance < ALERT_WATCHLIST_MIN_IMPORTANCE:
+            stats["suppressed_watchlist"] += 1
+            mark_specs.append(
+                {
+                    "filter": _group_filter(doc.get("event_group_key"), [doc["_id"]]) if doc.get("event_group_key") else {"_id": doc["_id"]},
+                    "stage": doc.get("event_stage") or "其他",
+                    "rank": int(doc.get("stage_rank") or 0),
+                }
+            )
+            continue
+        key = doc.get("event_group_key") or str(doc["_id"])
+        group = groups.setdefault(
+            key,
+            {"group_key": doc.get("event_group_key"), "ids": [], "docs": [], "kind": kind},
+        )
+        group["ids"].append(doc["_id"])
+        group["docs"].append(doc)
+
+    selected_groups: List[Dict[str, Any]] = []
+    for group in groups.values():
+        group["docs"].sort(
+            key=lambda d: (
+                int(d.get("stage_rank") or 0),
+                int(d.get("importance") or 0),
+                str(d.get("ann_date") or ""),
+            ),
+            reverse=True,
+        )
+        best = group["docs"][0]
+        rank = int(best.get("stage_rank") or 0)
+        last_rank = _last_alerted_rank(coll, group["group_key"], group["ids"])
+        if last_rank is not None and rank <= last_rank:
+            stats["suppressed_stage"] += len(group["docs"])
+            mark_specs.append(
+                {
+                    "filter": _group_filter(group["group_key"], group["ids"]),
+                    "stage": best.get("event_stage") or "其他",
+                    "rank": rank,
+                }
+            )
+            continue
+        selected_groups.append({**group, "best": best, "rank": rank})
+
+    # Per-symbol cap keeps one filing-heavy company from flooding the digest.
+    per_symbol: Dict[str, int] = {}
+    capped: List[Dict[str, Any]] = []
+    selected_groups.sort(
+        key=lambda g: (
+            int(g["best"].get("importance") or 0),
+            g["rank"],
+            str(g["best"].get("ann_date") or ""),
+        ),
+        reverse=True,
+    )
+    for group in selected_groups:
+        symbol = str(group["best"].get("ts_code") or "")
+        if per_symbol.get(symbol, 0) >= ALERT_MAX_PER_SYMBOL:
+            stats["deferred_cap"] += 1
+            continue
+        per_symbol[symbol] = per_symbol.get(symbol, 0) + 1
+        capped.append(group)
+
+    selected = capped[:limit]
+    stats["deferred_limit"] = max(0, len(capped) - limit)
+    stats["selected_events"] = len(selected)
+    for group in selected:
+        mark_specs.append(
+            {
+                "filter": _group_filter(group["group_key"], group["ids"]),
+                "stage": group["best"].get("event_stage") or "其他",
+                "rank": group["rank"],
+            }
+        )
 
     lines: List[str] = []
     for kind in ("持仓", "自选"):
-        group = [d for d in docs if tracked.get(d["ts_code"]) == kind]
-        if not group:
+        kind_groups = [g for g in selected if g["kind"] == kind]
+        if not kind_groups:
             continue
         lines.append(f"【{kind}】")
-        for d in group:
-            mark = "★" * int(d.get("importance") or 1)
+        for group in kind_groups:
+            best = group["best"]
+            stage = best.get("event_stage") or "其他"
+            mark = "★" * int(best.get("importance") or 1)
             lines.append(
-                f"- {d.get('direction')} | {mark} {d.get('event_label')} | "
-                f"{d.get('name')}({d.get('symbol')}) {d.get('title')}"
+                f"- {best.get('direction')} | {mark} {best.get('event_label')}·{stage} | "
+                f"{best.get('name')}({best.get('symbol')}) {best.get('title')}"
             )
-            if d.get("url"):
-                lines.append(f"  {d['url']}")
-    return lines, [d["_id"] for d in docs]
+            if best.get("url"):
+                lines.append(f"  {best['url']}")
+            if len(group["docs"]) > 1:
+                lines.append(
+                    f"  （同事件共 {len(group['docs'])} 条公告，最新 {best.get('ann_date')}）"
+                )
+
+    return lines, mark_specs, stats
 
 
 def run_alerts(client, coll, dates: List[str], *, min_importance: int, limit: int) -> Dict[str, Any]:
@@ -307,20 +554,30 @@ def run_alerts(client, coll, dates: List[str], *, min_importance: int, limit: in
         return {"tracked": 0, "sent": 0, "reason": "no tracked symbols"}
 
     since = min(dates)
-    lines, ids = build_alert(coll, tracked, since_date=since, min_importance=min_importance, limit=limit)
+    lines, mark_specs, stats = build_alert(
+        coll,
+        tracked,
+        since_date=since,
+        min_importance=min_importance,
+        limit=limit,
+    )
+    stats["tracked"] = len(tracked)
+
     if not lines:
-        return {"tracked": len(tracked), "sent": 0}
+        # Suppressed docs (watchlist below threshold / same stage) still need
+        # alerted_at so they do not re-enter the query forever.
+        _apply_marks(coll, mark_specs)
+        return {**stats, "sent": 0}
 
     title = f"公司公告事件 {dates[-1]}"
     message = title + "\n" + "\n".join(lines)
     status = send_dingtalk(message)
     if status:
         logger.warning("DingTalk alert not sent: %s", status)
-        return {"tracked": len(tracked), "sent": 0, "reason": status}
+        return {**stats, "sent": 0, "reason": status}
 
-    now = datetime.now(timezone.utc)
-    coll.update_many({"_id": {"$in": ids}}, {"$set": {"alerted_at": now}})
-    return {"tracked": len(tracked), "sent": len(ids)}
+    _apply_marks(coll, mark_specs)
+    return {**stats, "sent": stats["selected_events"]}
 
 
 def resolve_dates(args) -> List[str]:
@@ -355,9 +612,11 @@ def main() -> int:
     if not args.dry_run:
         coll.create_index("ann_date")
         coll.create_index("ts_code")
+        coll.create_index([("ts_code", 1), ("ann_date", -1)])
         coll.create_index([("event_type", 1), ("ann_date", -1)])
         coll.create_index("importance")
         coll.create_index("alerted_at")
+        coll.create_index([("event_group_key", 1), ("alerted_stage_rank", -1)])
 
     total_rows = 0
     total_written = 0
