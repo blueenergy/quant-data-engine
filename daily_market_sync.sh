@@ -160,6 +160,18 @@ run_index_dailybasic_sync() {
     fi
 }
 
+run_index_csindex_pe_sync() {
+    log_msg "开始执行中证指数官网官方 PE 同步（index_csindex_pe）..."
+    check_and_install_package
+    cd "$SCRIPT_DIR" && python -m quant_data_engine.tasks.run_index_csindex_pe_sync \
+        2>&1 | tee -a ${LOG_DIR}/index_csindex_pe_${DATE}.log
+    if [ ${PIPESTATUS[0]} -eq 0 ]; then
+        log_msg "中证官方 PE 同步任务执行成功！"
+    else
+        log_msg "中证官方 PE 同步任务执行失败！查看日志：${LOG_DIR}/index_csindex_pe_${DATE}.log"
+    fi
+}
+
 run_margin_sync() {
     log_msg "开始执行沪深两融汇总同步（margin）..."
     check_and_install_package
@@ -962,6 +974,9 @@ case "$1" in
         ;;
     index_dailybasic)
         run_index_dailybasic_sync
+        ;;
+    index_csindex_pe)
+        run_index_csindex_pe_sync
         ;;
     margin_sync)
         run_margin_sync

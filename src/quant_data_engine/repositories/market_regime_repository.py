@@ -19,6 +19,7 @@ class MarketRegimeRepository:
     CAPE_COLL = "index_cape_daily"
     REPORT_COLL = "market_regime_reports"
     INDEX_BASIC_COLL = "index_daily_basic"
+    CSINDEX_PE_COLL = "index_csindex_pe_daily"
 
     def __init__(self, mongo_uri: str, db_name: str):
         self.client = MongoClient(mongo_uri)
@@ -27,6 +28,7 @@ class MarketRegimeRepository:
         self.cape_coll = self.db[self.CAPE_COLL]
         self.report_coll = self.db[self.REPORT_COLL]
         self.index_basic_coll = self.db[self.INDEX_BASIC_COLL]
+        self.csindex_pe_coll = self.db[self.CSINDEX_PE_COLL]
         self._ensure_indexes()
 
     def _ensure_indexes(self) -> None:
@@ -38,6 +40,8 @@ class MarketRegimeRepository:
             self.report_coll.create_index([("scan_date", ASCENDING)], unique=True, name="market_regime_scan_date_uidx", background=True)
             self.report_coll.create_index([("scan_date", DESCENDING)], name="market_regime_scan_date_desc_idx", background=True)
             self.index_basic_coll.create_index([("ts_code", ASCENDING), ("trade_date", ASCENDING)], unique=True, name="index_daily_basic_code_date_uidx", background=True)
+            self.csindex_pe_coll.create_index([("index_code", ASCENDING), ("trade_date", ASCENDING)], unique=True, name="index_csindex_pe_code_date_uidx", background=True)
+            self.csindex_pe_coll.create_index([("index_code", ASCENDING), ("trade_date", DESCENDING)], name="index_csindex_pe_code_date_desc_idx", background=True)
         except Exception as exc:
             logger.warning("MarketRegimeRepository index creation warning: %s", exc)
 
@@ -95,6 +99,23 @@ class MarketRegimeRepository:
                 upsert=True,
             ))
         result = self.index_basic_coll.bulk_write(ops, ordered=False)
+        return (result.upserted_count or 0) + (result.modified_count or 0)
+
+    def upsert_csindex_pe(self, rows: List[Dict[str, Any]]) -> int:
+        """Upsert official CSI PE rows keyed on (index_code, trade_date)."""
+        if not rows:
+            return 0
+        now = datetime.utcnow()
+        ops = []
+        for row in rows:
+            payload = dict(row)
+            payload["updated_at"] = now
+            ops.append(UpdateOne(
+                {"index_code": payload["index_code"], "trade_date": payload["trade_date"]},
+                {"$set": payload},
+                upsert=True,
+            ))
+        result = self.csindex_pe_coll.bulk_write(ops, ordered=False)
         return (result.upserted_count or 0) + (result.modified_count or 0)
 
     def upsert_report(self, report) -> bool:
