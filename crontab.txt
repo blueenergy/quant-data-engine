@@ -99,6 +99,9 @@
 # 4c. Index daily basic (index_dailybasic) - 17:55 after index constituents
 55 17 * * 1-5 /app/daily_market_sync.sh index_dailybasic
 
+# 4c2. 中证指数官网官方 PE（覆盖 Tushare index_dailybasic 不覆盖的 932000 等）- 18:05
+5 18 * * 1-5 /app/daily_market_sync.sh index_csindex_pe
+
 # 4d. 沪深两融交易汇总 - 09:40 快跑 + 17:10 等待补全（SZSE/BSE 的 T-1 可能晚到十几小时）
 # 09:40 含周一：周五的 SZSE 数据要到下周一早间（约 09:00 后）才发布，08:30 太早；
 # 周二~周六覆盖前一交易日。2026-11-16 实测：08:30 快跑时 11-13 仍只有 SSE/BSE。
