@@ -19,7 +19,8 @@
 # 0a4. 全市场公司公告事件雷达（东财公告，~1,700 条/日；关键词分类 + 持仓/自选钉钉摘要）
 #      16:40/18:40/20:40 收盘后多轮（幂等），次日 08:10 补前一天晚间的公告。
 40 16,18,20 * * 1-5 python -m quant_data_engine.tasks.run_corporate_announcement_sync
-10 8 * * 1-5 python -m quant_data_engine.tasks.run_corporate_announcement_sync --days 2
+#      每天跑（含周末）：周六/周日的公告由次日 08:10 的 --days 3 补齐。
+10 8 * * * python -m quant_data_engine.tasks.run_corporate_announcement_sync --days 3
 
 # 0. Tushare 日线就绪探测 - 15:00 起每 30 分钟一轮（单轮最多 25 分钟）
 #     为什么不是「15:10 跑一次、轮询 6h」：probe 是常驻轮询进程，容器被重建
