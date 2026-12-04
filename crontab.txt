@@ -8,6 +8,15 @@
 # 0a2. 美国利率数据同步（日频收益率曲线，紧跟 global_market_daily）
 35 6 * * 1-5 /app/daily_market_sync.sh us_rates_sync
 
+# 0a3. 宏观恐慌综合指数（VIX/OVX/GVZ/^TNX → 0-100；只读 global_market_daily）
+#      06:30 全球日线同步之后；仅作环境背景，不是买卖信号。
+50 6 * * 1-5 python -m quant_data_engine.tasks.run_macro_fear_index
+
+# 0a4. 全市场公司公告事件雷达（东财公告，~1,700 条/日；关键词分类 + 持仓/自选钉钉摘要）
+#      16:40/18:40/20:40 收盘后多轮（幂等），次日 08:10 补前一天晚间的公告。
+40 16,18,20 * * 1-5 python -m quant_data_engine.tasks.run_corporate_announcement_sync
+10 8 * * 1-5 python -m quant_data_engine.tasks.run_corporate_announcement_sync --days 2
+
 # 0a5. 亚洲指数日线（收盘后当天）— 17:05，所有亚洲市场均已收盘
 #      A股15:00 / 台湾13:30 / 日本14:00 / 韩国14:30 / 港股16:00（均为北京时间）
 #      06:30 那条按美股收盘排，对亚洲等于「次日才写」→ 收盘后到次日早上 K 线只有

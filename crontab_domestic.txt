@@ -12,6 +12,15 @@
 # 0a2. 美国利率数据同步（日频收益率曲线，Tushare；不依赖海外代理）
 35 6 * * 1-5 /app/daily_market_sync.sh us_rates_sync
 
+# 0a3. 宏观恐慌综合指数（VIX/OVX/GVZ/^TNX → 0-100；只读 global_market_daily）
+#      06:30 全球日线同步之后；仅作环境背景，不是买卖信号。
+50 6 * * 1-5 python -m quant_data_engine.tasks.run_macro_fear_index
+
+# 0a4. 全市场公司公告事件雷达（东财公告，~1,700 条/日；关键词分类 + 持仓/自选钉钉摘要）
+#      16:40/18:40/20:40 收盘后多轮（幂等），次日 08:10 补前一天晚间的公告。
+40 16,18,20 * * 1-5 python -m quant_data_engine.tasks.run_corporate_announcement_sync
+10 8 * * 1-5 python -m quant_data_engine.tasks.run_corporate_announcement_sync --days 2
+
 # 0. Tushare 日线就绪探测 - 15:00 起每 30 分钟一轮（单轮最多 25 分钟）
 #     为什么不是「15:10 跑一次、轮询 6h」：probe 是常驻轮询进程，容器被重建
 #     （auto_update 滚动）会把它杀掉 —— 2026-11-18 就这样整天没开门，dispatcher

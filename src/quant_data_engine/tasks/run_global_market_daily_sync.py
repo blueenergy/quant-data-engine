@@ -78,7 +78,9 @@ DEFAULT_SYMBOLS: List[str] = [
     # Innovation / growth
     "ARKK",
     # Volatility + rates
-    "^VIX", "^TNX", "^TYX",
+    # ^OVX (crude ETF IV) and ^GVZ (gold ETF IV) feed the macro fear composite;
+    # ^VIX/^TNX/^TYX were already here.
+    "^VIX", "^OVX", "^GVZ", "^TNX", "^TYX",
     # USD index
     # NOTE: USDCNH=X is deliberately absent — Yahoo serves no daily history for
     # it (one bar for every range), so its bars come from tushare instead
