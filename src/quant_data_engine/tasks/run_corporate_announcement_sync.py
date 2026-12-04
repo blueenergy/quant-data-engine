@@ -224,7 +224,13 @@ def upsert_announcements(coll, rows: List[Dict[str, Any]]) -> int:
 
 
 def load_tracked_symbols(client) -> Dict[str, str]:
-    """Map ts_code -> '持仓'/'自选'.  Holdings win over watchlist."""
+    """Map ts_code -> '持仓'/'自选'.  Holdings win over watchlist.
+
+    Mirrors the sources used by ``.agent-autoloop/scripts/positions_reader.py``
+    (live QMT positions + user watchlists + latest live equity book).  The
+    data-engine image does not mount that helper, so read the collections
+    directly; keep this list in sync if the unified reader changes.
+    """
     tracked: Dict[str, str] = {}
     try:
         for doc in client["finance"]["trader_positions"].find({}, {"symbol": 1, "qty": 1}):
