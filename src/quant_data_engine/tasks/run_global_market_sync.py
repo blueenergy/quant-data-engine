@@ -15,7 +15,7 @@ import random
 import argparse
 import logging
 import math
-from datetime import datetime
+from datetime import datetime, timezone
 from urllib.parse import quote
 
 import requests
@@ -75,6 +75,38 @@ TICKERS_CONFIG = {
 DEFAULT_SYMBOLS = []
 for category_symbols in TICKERS_CONFIG.values():
     DEFAULT_SYMBOLS.extend(category_symbols)
+
+# Phase 1 market-stress detector: keep a short tick history for the handful of
+# symbols that matter for the cross-market trigger.  The quote sync already
+# writes the latest value; this ring buffer adds the 60-minute path the
+# detector needs.  TTL is 3 days (enough for a Monday-morning lookback).
+TICK_HISTORY_COLLECTION = "global_market_quote_ticks"
+DEFAULT_TICK_SYMBOLS = (
+    "NQ=F", "ES=F", "YM=F", "^VIX", "^IXIC", "^GSPC",
+    "CL=F", "GC=F", "BTC-USD", "DX-Y.NYB",
+)
+TICK_HISTORY_TTL_SECONDS = 3 * 24 * 3600
+
+
+def tick_watchlist() -> list[str]:
+    """Symbols whose tick path is persisted; env override for ops."""
+    raw = os.getenv("GLOBAL_QUOTE_TICK_SYMBOLS", "").strip()
+    if raw:
+        return [s.strip() for s in raw.split(",") if s.strip()]
+    return list(DEFAULT_TICK_SYMBOLS)
+
+
+def build_tick_doc(symbol: str, data: dict, now: datetime) -> dict:
+    """One compact history row; the latest row stays in global_market_quotes."""
+    return {
+        "symbol": symbol,
+        "ts": now,
+        "price": data.get("price"),
+        "change_pct": data.get("change_pct"),
+        "prev_close": data.get("prev_close"),
+        "quote_time": data.get("timestamp"),
+        "updated_at": now,
+    }
 
 # Primary path: Yahoo's spark endpoint returns price + previousClose for up to
 # 20 symbols in ONE request. 39 symbols therefore cost 2 requests per cycle
@@ -628,6 +660,17 @@ def main():
         db = client[settings.data_db]
         collection = db["global_market_quotes"]
         collection.create_index("symbol", unique=True)
+        tick_collection = db[TICK_HISTORY_COLLECTION]
+        try:
+            tick_collection.create_index(
+                [("symbol", 1), ("ts", 1)], name="global_quote_tick_symbol_ts"
+            )
+            tick_collection.create_index(
+                [("ts", 1)], name="global_quote_tick_ttl",
+                expireAfterSeconds=TICK_HISTORY_TTL_SECONDS,
+            )
+        except Exception as tick_index_exc:
+            print(f"⚠️ Tick history index setup failed: {tick_index_exc}")
     except Exception as e:
         print(f"Failed to connect to Primary MongoDB: {e}")
         sys.exit(1)
@@ -656,6 +699,7 @@ def main():
                 # Update MongoDB
                 primary_updates = 0
                 secondary_updates = 0
+                tick_updates = 0
                 
                 for symbol, data in quotes.items():
                     data["symbol"] = symbol
@@ -684,7 +728,21 @@ def main():
                         except Exception as e:
                             print(f"  [Mirror] Error updating {symbol} to secondary DB: {e}")
                             
+                tick_docs = [
+                    build_tick_doc(symbol, quotes[symbol], datetime.now(timezone.utc))
+                    for symbol in tick_watchlist()
+                    if symbol in quotes
+                ]
+                if tick_docs:
+                    try:
+                        tick_collection.insert_many(tick_docs, ordered=False)
+                        tick_updates = len(tick_docs)
+                    except Exception as tick_exc:
+                        print(f"  [TickHistory] insert failed: {tick_exc}")
+
                 msg = f"✅ Success: Updated {primary_updates} symbols in Primary."
+                if tick_updates:
+                    msg += f" Tick history +{tick_updates}."
                 if sync_collection is not None:
                     msg += f" Mirrored {secondary_updates} to Secondary."
                 print(msg)
