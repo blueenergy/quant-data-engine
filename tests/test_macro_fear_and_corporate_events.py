@@ -298,3 +298,20 @@ def test_alert_per_symbol_cap():
     assert stats["selected_events"] == 3
     assert stats["deferred_cap"] == 1
     assert len([line for line in lines if line.startswith("- ")]) == 3
+
+
+def test_fetch_announcements_treats_akshare_keyerror_as_empty(monkeypatch):
+    """Holiday payloads make akshare index missing columns; that is not a failure."""
+    import sys
+    import types
+
+    from quant_data_engine.tasks import run_corporate_announcement_sync as mod
+
+    fake = types.ModuleType("akshare")
+
+    def boom(**kwargs):
+        raise KeyError("代码")
+
+    fake.stock_notice_report = boom
+    monkeypatch.setitem(sys.modules, "akshare", fake)
+    assert mod.fetch_announcements("20261003") == []

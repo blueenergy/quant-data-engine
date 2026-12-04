@@ -271,7 +271,13 @@ def fetch_announcements(date_yyyymmdd: str) -> List[Dict[str, Any]]:
     """Fetch all-market announcements for one date via akshare."""
     import akshare as ak
 
-    df = ak.stock_notice_report(symbol="全部", date=date_yyyymmdd)
+    try:
+        df = ak.stock_notice_report(symbol="全部", date=date_yyyymmdd)
+    except KeyError:
+        # akshare indexes its expected columns on a truly empty payload
+        # (holidays), raising KeyError instead of returning an empty frame.
+        logger.info("no announcements for %s (empty payload)", date_yyyymmdd)
+        return []
     if df is None or getattr(df, "empty", True):
         return []
 
