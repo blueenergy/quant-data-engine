@@ -108,11 +108,16 @@ def percentile_rank(values: List[float], value: float) -> Optional[float]:
 
 
 def _mood_from_greed(greed: float) -> str:
+    """CNN-style five-band mapping on the greed score.
+
+    The previous ``<50`` / ``<=50`` pair made "中性" a single point at exactly
+    fifty; 45–55 is the intended neutral band.
+    """
     if greed < 25:
         return "极度恐惧"
-    if greed < 50:
+    if greed < 45:
         return "恐惧"
-    if greed <= 50:
+    if greed <= 55:
         return "中性"
     if greed < 75:
         return "贪婪"

@@ -64,8 +64,12 @@ def test_percentile_rank_basic():
 def test_mood_bands():
     assert _mood_from_greed(10) == "极度恐惧"
     assert _mood_from_greed(30) == "恐惧"
+    assert _mood_from_greed(40) == "恐惧"
     assert _mood_from_greed(50) == "中性"
+    assert _mood_from_greed(52) == "中性"
+    assert _mood_from_greed(55) == "中性"
     assert _mood_from_greed(60) == "贪婪"
+    assert _mood_from_greed(70) == "贪婪"
     assert _mood_from_greed(90) == "极度贪婪"
 
 
