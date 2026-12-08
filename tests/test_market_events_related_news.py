@@ -315,3 +315,33 @@ def test_outcome_news_matches_metric_alias():
     assert n == 1
     set_doc = col.updates[0][1]["$set"]
     assert set_doc["outcome_news"][0]["title"] == "美国CPI同比上涨3.1%"
+
+
+def test_invalid_legacy_outcome_is_dropped():
+    event_time = datetime.now(timezone.utc) - timedelta(hours=6)
+    col = _FakeCol(
+        [
+            {
+                "identity_key": "legacy-false-positive",
+                "title": "11月外汇储备(亿美元)",
+                "event_time": event_time,
+                "importance": 4,
+                "status": "happened",
+                "metrics": {},
+                "related_news": [],
+                "outcome_news": [
+                    {
+                        "title": "随着量子恐惧的加剧，币安转移了 150 亿美元的比特币",
+                    }
+                ],
+            }
+        ]
+    )
+    store = get_news_collection(mongomock.MongoClient(), "quant_data")
+
+    n = attach_related_news(col, news_store_col=store, lookback_hours=72)
+
+    assert n == 1
+    set_doc = col.updates[0][1]["$set"]
+    assert set_doc["outcome_news"] == []
+    assert set_doc["outcome_match_status"] == "no_match"

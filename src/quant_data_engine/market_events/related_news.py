@@ -345,11 +345,24 @@ def attach_related_news(
             match_status = "matched"
             matched_at = now
         elif existing_outcome:
-            # A rotating or temporarily empty news pool must not erase a
-            # previously matched result.
-            outcome = existing_outcome
-            match_status = "matched"
-            matched_at = event.get("outcome_matched_at") or now
+            # Preserve old results only if they still pass the current
+            # matching rules. This prevents legacy false positives such as
+            # "亿美元" matching an unrelated headline from surviving forever.
+            validated_existing = _rank_news(
+                existing_outcome, _event_keywords(event), limit_per_event
+            )
+            if validated_existing:
+                outcome = validated_existing
+                match_status = "matched"
+                matched_at = event.get("outcome_matched_at") or now
+            elif _has_actual_result(event):
+                outcome = []
+                match_status = "result_available"
+                matched_at = None
+            else:
+                outcome = []
+                match_status = "no_match"
+                matched_at = None
         elif _has_actual_result(event):
             outcome = []
             match_status = "result_available"
