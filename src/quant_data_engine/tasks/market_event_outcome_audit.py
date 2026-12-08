@@ -58,7 +58,7 @@ def build_audit_report(
     news_col = db["news_articles"]
     news_total = news_col.count_documents({})
     news_recent = news_col.count_documents({"published_at": {"$gte": cutoff}})
-    sources = sorted(news_col.distinct("source"))
+    sources = sorted(news_col.distinct("source"), key=lambda source: str(source or ""))
     source_counts = {
         source or "(empty)": {
             "total": news_col.count_documents({"source": source}),
