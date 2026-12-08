@@ -43,6 +43,10 @@ from urllib.request import urlopen
 from pymongo import MongoClient
 
 from quant_data_engine import get_settings
+from quant_data_engine.market_events.news_store import (
+    get_news_collection,
+    upsert_news_articles,
+)
 from quant_data_engine.utils.ingestion_job import record_ingestion_run
 from quant_data_engine.utils.overseas_proxy import enable_overseas_proxy
 
@@ -240,6 +244,7 @@ def fetch_and_classify(max_age_hours: int = 36) -> Dict[str, List[Dict]]:
                         "source": item["source"],
                         "url": item.get("url", ""),
                         "published": item["published"],
+                        "published_at": item["published_dt"],
                     })
                     classified.add(item["title"])
                 break
@@ -251,6 +256,7 @@ def fetch_and_classify(max_age_hours: int = 36) -> Dict[str, List[Dict]]:
                 "source": item["source"],
                 "url": item.get("url", ""),
                 "published": item["published"],
+                "published_at": item["published_dt"],
             })
             classified.add(item["title"])
 
@@ -302,6 +308,10 @@ def save_to_db(client: MongoClient, db_name: str, categories: Dict, sync_uri: st
     }
     col.replace_one({"_id": "latest"}, doc, upsert=True)
     logger.info(f"[IntlNewsSync] Updated 'latest' snapshot: {total} headlines")
+
+    flat_items = [item for items in categories.values() for item in items]
+    inserted = upsert_news_articles(get_news_collection(client, db_name), flat_items)
+    logger.info(f"[IntlNewsSync] Appended {inserted} new articles to news_articles")
     
     if sync_uri:
         try:
@@ -309,6 +319,8 @@ def save_to_db(client: MongoClient, db_name: str, categories: Dict, sync_uri: st
             # Assuming db_name stays the same natively
             sync_col = sync_client[db_name][COLLECTION_NAME]
             sync_col.replace_one({"_id": "latest"}, doc, upsert=True)
+            sync_news_col = get_news_collection(sync_client, db_name)
+            upsert_news_articles(sync_news_col, flat_items)
             logger.info(f"[IntlNewsSync] Mirrored 'latest' snapshot to secondary DB")
             sync_client.close()
         except Exception as e:

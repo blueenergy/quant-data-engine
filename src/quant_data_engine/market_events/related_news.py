@@ -9,6 +9,14 @@ from typing import Any, Dict, List, Optional
 
 from pymongo.collection import Collection
 
+from quant_data_engine.market_events.news_store import (
+    domestic_published_at,
+    parse_published_at,
+    search_news_articles,
+    to_utc,
+    upsert_news_articles,
+)
+
 logger = logging.getLogger(__name__)
 
 
@@ -39,17 +47,23 @@ def _clean_snippet(text: str, limit: int = 180) -> str:
 def _news_item(
     *,
     title: str,
+    title_original: str = "",
+    title_zh: str = "",
     url: str = "",
     published: str = "",
     source: str = "",
     summary: str = "",
-) -> Dict[str, str]:
+    published_at: Optional[datetime] = None,
+) -> Dict[str, Any]:
     return {
         "title": (title or "").strip(),
+        "title_original": (title_original or title or "").strip(),
+        "title_zh": (title_zh or "").strip(),
         "url": url or "",
         "published": published or "",
         "source": source or "",
         "summary": _clean_snippet(summary),
+        "published_at": published_at,
     }
 
 
@@ -57,18 +71,23 @@ def _build_news_pool(
     *,
     international_news_doc: Optional[Dict[str, Any]],
     domestic_news_fetcher,
-) -> List[Dict[str, str]]:
-    pool: List[Dict[str, str]] = []
+) -> List[Dict[str, Any]]:
+    pool: List[Dict[str, Any]] = []
     if international_news_doc:
         for items in (international_news_doc.get("categories") or {}).values():
             for item in items or []:
                 pool.append(
                     _news_item(
                         title=item.get("title_zh") or item.get("title") or "",
+                        title_original=item.get("title") or "",
+                        title_zh=item.get("title_zh") or "",
                         url=item.get("url") or "",
                         published=item.get("published") or "",
                         source=item.get("source") or "intl",
                         summary=item.get("summary") or item.get("summary_zh") or "",
+                        published_at=parse_published_at(
+                            item.get("published_at") or item.get("published")
+                        ),
                     )
                 )
 
@@ -80,10 +99,18 @@ def _build_news_pool(
                     pool.append(
                         _news_item(
                             title=item.get("title") or "",
+                            title_original=item.get("title") or "",
                             url=item.get("url") or "",
                             published=item.get("datetime") or item.get("pub_time") or "",
                             source=item.get("source") or item.get("src") or "domestic",
                             summary=item.get("summary") or item.get("content") or "",
+                            published_at=(
+                                parse_published_at(item["published_at"])
+                                if item.get("published_at")
+                                else domestic_published_at(
+                                    item.get("datetime") or item.get("pub_time")
+                                )
+                            ),
                         )
                     )
         except Exception as exc:
@@ -100,18 +127,36 @@ def _event_keywords(event: Dict[str, Any]) -> List[str]:
     return keywords
 
 
-def _rank_news(pool: List[Dict[str, str]], keywords: List[str], limit: int) -> List[Dict[str, str]]:
+def _rank_news(pool: List[Dict[str, Any]], keywords: List[str], limit: int) -> List[Dict[str, Any]]:
     scored = []
     for item in pool:
         if not item.get("title"):
             continue
         score = _match_score(item.get("title", ""), keywords)
+        if item.get("title_zh"):
+            score += _match_score(item["title_zh"], keywords)
+        if item.get("title_original"):
+            score += _match_score(item["title_original"], keywords)
         if item.get("summary"):
             score += _match_score(item["summary"], keywords)
         if score > 0:
             scored.append((score, item))
     scored.sort(key=lambda x: x[0], reverse=True)
     return [it for _, it in scored[:limit]]
+
+
+def _stored_news_item(doc: Dict[str, Any]) -> Dict[str, Any]:
+    published_at = doc.get("published_at")
+    return _news_item(
+        title=doc.get("title_zh") or doc.get("title") or "",
+        title_original=doc.get("title") or "",
+        title_zh=doc.get("title_zh") or "",
+        url=doc.get("url") or "",
+        published=doc.get("published") or "",
+        source=doc.get("source") or "",
+        summary=doc.get("summary") or "",
+        published_at=to_utc(published_at) if published_at else None,
+    )
 
 
 def _has_actual_result(event: Dict[str, Any]) -> bool:
@@ -124,9 +169,11 @@ def attach_related_news(
     *,
     domestic_news_fetcher=None,
     international_news_doc: Dict[str, Any] | None = None,
+    news_store_col: Collection | None = None,
     horizon_hours: int = 48,
     lookback_hours: int = 72,
     limit_per_event: int = 5,
+    post_window_hours: int = 48,
 ) -> int:
     """
     Populate:
@@ -141,23 +188,29 @@ def attach_related_news(
         international_news_doc=international_news_doc,
         domestic_news_fetcher=domestic_news_fetcher,
     )
-    if not pool:
+    if not pool and news_store_col is None:
         return 0
+    if news_store_col is not None and pool:
+        upsert_news_articles(news_store_col, pool)
 
     updated = 0
 
-    upcoming = col.find(
-        {
-            "status": {"$in": ["scheduled", "happened"]},
-            "event_time": {"$gte": now, "$lte": future_horizon},
-            "importance": {"$gte": 3},
-        }
-    )
-    for event in upcoming:
-        related = _rank_news(pool, _event_keywords(event), limit_per_event)
-        if related != (event.get("related_news") or []):
-            col.update_one({"identity_key": event["identity_key"]}, {"$set": {"related_news": related}})
-            updated += 1
+    if pool:
+        upcoming = col.find(
+            {
+                "status": {"$in": ["scheduled", "happened"]},
+                "event_time": {"$gte": now, "$lte": future_horizon},
+                "importance": {"$gte": 3},
+            }
+        )
+        for event in upcoming:
+            related = _rank_news(pool, _event_keywords(event), limit_per_event)
+            if related != (event.get("related_news") or []):
+                col.update_one(
+                    {"identity_key": event["identity_key"]},
+                    {"$set": {"related_news": related}},
+                )
+                updated += 1
 
     # Post-event: keep pre-event related_news, add separate outcome_news.
     past = col.find(
@@ -166,9 +219,28 @@ def attach_related_news(
             "importance": {"$gte": 3},
         }
     )
+    store_items: List[Dict[str, Any]] = []
+    if news_store_col is not None:
+        store_items = search_news_articles(
+            news_store_col,
+            start=past_cutoff - timedelta(minutes=15),
+            end=now,
+            limit=10000,
+        )
     for event in past:
         existing_outcome = event.get("outcome_news") or []
-        fresh_outcome = _rank_news(pool, _event_keywords(event), limit_per_event)
+        if news_store_col is None:
+            fresh_outcome = _rank_news(pool, _event_keywords(event), limit_per_event)
+        else:
+            event_time = to_utc(event["event_time"])
+            window_start = event_time - timedelta(minutes=15)
+            window_end = min(event_time + timedelta(hours=post_window_hours), now)
+            candidates = [
+                _stored_news_item(item)
+                for item in store_items
+                if window_start <= to_utc(item["published_at"]) <= window_end
+            ]
+            fresh_outcome = _rank_news(candidates, _event_keywords(event), limit_per_event)
         attempt_count = int(event.get("outcome_attempt_count") or 0) + 1
 
         if fresh_outcome:

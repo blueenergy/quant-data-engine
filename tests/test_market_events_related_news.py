@@ -2,7 +2,10 @@
 
 from datetime import datetime, timedelta, timezone
 
+import mongomock
+
 from quant_data_engine.market_events.related_news import attach_related_news
+from quant_data_engine.market_events.news_store import get_news_collection
 
 
 class _FakeCol:
@@ -221,3 +224,57 @@ def test_outcome_status_marks_actual_result_when_news_is_absent():
     assert set_doc["outcome_news"] == []
     assert set_doc["outcome_match_status"] == "result_available"
     assert set_doc["outcome_attempt_count"] == 1
+
+
+def test_outcome_news_uses_only_post_event_time_window():
+    event_time = datetime.now(timezone.utc) - timedelta(hours=6)
+    col = _FakeCol(
+        [
+            {
+                "identity_key": "amd-window",
+                "title": "AMD Advancing AI大会",
+                "event_time": event_time,
+                "importance": 4,
+                "status": "happened",
+                "metrics": {},
+                "related_news": [],
+                "outcome_news": [],
+            }
+        ]
+    )
+    store = get_news_collection(mongomock.MongoClient(), "quant_data")
+    store.insert_many(
+        [
+            {
+                "fingerprint": "pre",
+                "title": "AMD大会会前预告",
+                "title_zh": "",
+                "summary": "会前信息",
+                "source": "test",
+                "url": "",
+                "published_at": event_time - timedelta(hours=2),
+            },
+            {
+                "fingerprint": "post",
+                "title": "AMD大会公布新一代AI芯片路线",
+                "title_zh": "",
+                "summary": "会后信息",
+                "source": "test",
+                "url": "",
+                "published_at": event_time + timedelta(hours=1),
+            },
+        ]
+    )
+
+    n = attach_related_news(
+        col,
+        news_store_col=store,
+        lookback_hours=72,
+        post_window_hours=48,
+    )
+
+    assert n == 1
+    set_doc = col.updates[0][1]["$set"]
+    assert [item["title"] for item in set_doc["outcome_news"]] == [
+        "AMD大会公布新一代AI芯片路线"
+    ]

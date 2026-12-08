@@ -26,6 +26,7 @@ from quant_data_engine.market_events.repository import (
     mark_past_events_happened,
     upsert_events,
 )
+from quant_data_engine.market_events.news_store import get_news_collection
 from quant_data_engine.market_events.related_news import attach_related_news
 
 logger = logging.getLogger(__name__)
@@ -80,10 +81,12 @@ def run_sync_cycle(
         domestic_fetcher = fetch_domestic_news_grouped
     except Exception:
         domestic_fetcher = None
+    news_store_col = get_news_collection(client, db_name)
     related_updated = attach_related_news(
         col,
         international_news_doc=intl_doc,
         domestic_news_fetcher=domestic_fetcher,
+        news_store_col=news_store_col,
         lookback_hours=max(24, lookback * 24),
     )
 
