@@ -278,3 +278,40 @@ def test_outcome_news_uses_only_post_event_time_window():
     assert [item["title"] for item in set_doc["outcome_news"]] == [
         "AMD大会公布新一代AI芯片路线"
     ]
+
+
+def test_outcome_news_matches_metric_alias():
+    event_time = datetime.now(timezone.utc) - timedelta(hours=6)
+    col = _FakeCol(
+        [
+            {
+                "identity_key": "cpi-alias",
+                "title": "美国6月CPI年率",
+                "metric_code": "CPI_YOY",
+                "event_time": event_time,
+                "importance": 4,
+                "status": "happened",
+                "metrics": {},
+                "related_news": [],
+                "outcome_news": [],
+            }
+        ]
+    )
+    store = get_news_collection(mongomock.MongoClient(), "quant_data")
+    store.insert_one(
+        {
+            "fingerprint": "cpi-post",
+            "title": "美国CPI同比上涨3.1%",
+            "title_zh": "",
+            "summary": "通胀仍高于预期。",
+            "source": "test",
+            "url": "",
+            "published_at": event_time + timedelta(hours=1),
+        }
+    )
+
+    n = attach_related_news(col, news_store_col=store, lookback_hours=72)
+
+    assert n == 1
+    set_doc = col.updates[0][1]["$set"]
+    assert set_doc["outcome_news"][0]["title"] == "美国CPI同比上涨3.1%"

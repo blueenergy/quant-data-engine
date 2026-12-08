@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import re
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from pymongo.collection import Collection
 
@@ -19,6 +19,54 @@ from quant_data_engine.market_events.news_store import (
 
 logger = logging.getLogger(__name__)
 
+_REGION_PREFIXES = (
+    "美国",
+    "中国",
+    "欧元区",
+    "日本",
+    "英国",
+    "韩国",
+    "澳大利亚",
+)
+_STOPWORD_TOKENS = {
+    "万人",
+    "亿元",
+    "亿美元",
+    "百分点",
+    "小时",
+    "数据",
+    "报告",
+}
+_METRIC_ALIASES: Dict[str, List[str]] = {
+    "CPI": ["cpi", "消费者物价", "居民消费价格", "通胀"],
+    "CPI_YOY": ["cpi", "消费者物价", "同比", "年率", "通胀"],
+    "CPI_MOM": ["cpi", "消费者物价", "环比", "月率", "通胀"],
+    "CORE_CPI": ["核心cpi", "core cpi", "核心通胀"],
+    "PPI": ["ppi", "生产者物价", "工业生产者出厂价格"],
+    "PPI_YOY": ["ppi", "生产者物价", "同比", "年率"],
+    "PPI_MOM": ["ppi", "生产者物价", "环比", "月率"],
+    "CORE_PPI": ["核心ppi", "core ppi"],
+    "GDP": ["gdp", "国内生产总值", "经济增速"],
+    "GDP_YOY": ["gdp", "国内生产总值", "同比", "年率"],
+    "GDP_QOQ": ["gdp", "国内生产总值", "环比"],
+    "NFP": ["非农", "nonfarm", "非农就业", "就业人口"],
+    "PMI": ["pmi", "采购经理"],
+    "PMI_MFG": ["制造业pmi", "manufacturing pmi"],
+    "PMI_SVC": ["服务业pmi", "非制造业pmi", "services pmi"],
+    "FOMC": ["fomc", "美联储", "议息", "联邦基金利率", "fed"],
+    "LPR": ["lpr", "贷款市场报价利率"],
+    "MLF": ["mlf", "中期借贷便利"],
+    "TSF": ["社融", "社会融资"],
+    "TRADE": ["进出口", "贸易顺差", "外贸"],
+    "UNEMPLOYMENT": ["失业率", "unemployment"],
+    "UNEMPLOYMENT_U6": ["u6", "u6失业率", "u6 unemployment"],
+    "LABOR_PARTICIPATION": ["劳动参与率", "参与率", "participation"],
+    "AVG_WEEKLY_HOURS": ["平均每周工时", "每周工时", "weekly hours"],
+    "IMPORT_EXPORT_PRICES": ["进出口物价", "进出口价格", "import export prices"],
+    "RETAIL_SALES": ["零售销售", "retail sales"],
+}
+_WEAK_ALIASES = {"同比", "年率", "环比", "月率"}
+
 
 def _keywords_from_title(title: str) -> List[str]:
     title = title or ""
@@ -26,14 +74,30 @@ def _keywords_from_title(title: str) -> List[str]:
     out = []
     for p in parts:
         p = p.strip()
-        if len(p) >= 2:
-            out.append(p.lower())
+        if len(p) < 2 or p.lower() in _STOPWORD_TOKENS:
+            continue
+        out.append(p.lower())
+        stripped = p
+        for prefix in _REGION_PREFIXES:
+            if stripped.startswith(prefix):
+                stripped = stripped[len(prefix):]
+                break
+        stripped = re.sub(r"^(?:20\d{2}年)?\d{1,2}月", "", stripped)
+        if len(stripped) >= 2 and stripped.lower() != p.lower():
+            out.append(stripped.lower())
     return out[:6]
 
 
-def _match_score(text: str, keywords: List[str]) -> int:
+def _match_score(text: str, keywords: List[Tuple[str, int]]) -> Tuple[int, int]:
     t = (text or "").lower()
-    return sum(1 for k in keywords if k and k in t)
+    score = 0
+    strong_hits = 0
+    for keyword, weight in keywords:
+        if keyword and keyword in t:
+            score += weight
+            if weight >= 3:
+                strong_hits += 1
+    return score, strong_hits
 
 
 def _clean_snippet(text: str, limit: int = 180) -> str:
@@ -118,28 +182,61 @@ def _build_news_pool(
     return pool
 
 
-def _event_keywords(event: Dict[str, Any]) -> List[str]:
-    keywords = _keywords_from_title(event.get("title") or "")
-    if event.get("metric_code"):
-        keywords.append(str(event["metric_code"]).lower())
+def _weighted_keywords(*groups: List[Tuple[str, int]]) -> List[Tuple[str, int]]:
+    """Keep the strongest weight for duplicate keywords."""
+    out: Dict[str, int] = {}
+    for group in groups:
+        for keyword, weight in group:
+            keyword = (keyword or "").strip().lower()
+            if keyword:
+                out[keyword] = max(out.get(keyword, 0), weight)
+    return list(out.items())
+
+
+def _event_keywords(event: Dict[str, Any]) -> List[Tuple[str, int]]:
+    title_keywords = [
+        (keyword, 2)
+        for keyword in _keywords_from_title(event.get("title") or "")
+    ]
+    groups = [title_keywords]
+    metric_code = str(event.get("metric_code") or "").upper()
+    if metric_code:
+        groups.append([(metric_code.lower(), 4)])
+        groups.append(
+            [
+                (alias, 1 if alias in _WEAK_ALIASES else 3)
+                for alias in _METRIC_ALIASES.get(metric_code, [])
+            ]
+        )
+    title_lower = str(event.get("title") or "").lower()
+    if "u6" in title_lower:
+        groups.append([("u6", 4)])
+    if "核心" in title_lower and "cpi" in title_lower:
+        groups.append([("核心cpi", 4)])
     if event.get("symbol"):
-        keywords.append(str(event["symbol"]).split(".")[0].lower())
-    return keywords
+        groups.append([(str(event["symbol"]).split(".")[0].lower(), 4)])
+    return _weighted_keywords(*groups)
 
 
-def _rank_news(pool: List[Dict[str, Any]], keywords: List[str], limit: int) -> List[Dict[str, Any]]:
+def _rank_news(
+    pool: List[Dict[str, Any]],
+    keywords: List[Tuple[str, int]],
+    limit: int,
+) -> List[Dict[str, Any]]:
     scored = []
     for item in pool:
         if not item.get("title"):
             continue
-        score = _match_score(item.get("title", ""), keywords)
+        scores = [_match_score(item.get("title", ""), keywords)]
         if item.get("title_zh"):
-            score += _match_score(item["title_zh"], keywords)
+            scores.append(_match_score(item["title_zh"], keywords))
         if item.get("title_original"):
-            score += _match_score(item["title_original"], keywords)
+            scores.append(_match_score(item["title_original"], keywords))
         if item.get("summary"):
-            score += _match_score(item["summary"], keywords)
-        if score > 0:
+            scores.append(_match_score(item["summary"], keywords))
+        score = sum(value for value, _ in scores)
+        strong_hits = sum(value for _, value in scores)
+        if score > 0 and (strong_hits > 0 or score >= 2):
             scored.append((score, item))
     scored.sort(key=lambda x: x[0], reverse=True)
     return [it for _, it in scored[:limit]]

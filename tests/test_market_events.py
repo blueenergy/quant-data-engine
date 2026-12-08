@@ -36,6 +36,9 @@ def test_resolve_metric_code_cpi_yoy_mom_core():
     assert resolve_metric_code("美国6月CPI环比") == "CPI_MOM"
     assert resolve_metric_code("美国6月核心CPI年率") == "CORE_CPI"
     assert resolve_metric_code("美国非农就业人口") == "NFP"
+    assert resolve_metric_code("美国10月U6失业率") == "UNEMPLOYMENT_U6"
+    assert resolve_metric_code("美国10月失业率") == "UNEMPLOYMENT"
+    assert resolve_metric_code("美国10月劳动参与率") == "LABOR_PARTICIPATION"
 
 
 def test_identity_key_macro_yoy_mom_distinct():

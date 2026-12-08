@@ -42,7 +42,15 @@ patterns:
     metric_code: TSF
   - match: ["进出口", "贸易顺差", "外贸"]
     metric_code: TRADE
+  - match: ["U6失业率", "u6 unemployment", "U6"]
+    metric_code: UNEMPLOYMENT_U6
   - match: ["失业率", "unemployment"]
     metric_code: UNEMPLOYMENT
+  - match: ["劳动参与率", "labor force participation", "participation rate"]
+    metric_code: LABOR_PARTICIPATION
+  - match: ["平均每周工时", "average weekly hours", "weekly hours"]
+    metric_code: AVG_WEEKLY_HOURS
+  - match: ["进出口物价", "进出口价格", "import export prices"]
+    metric_code: IMPORT_EXPORT_PRICES
   - match: ["零售销售", "retail sales"]
     metric_code: RETAIL_SALES
