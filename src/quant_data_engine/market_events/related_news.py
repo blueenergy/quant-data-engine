@@ -114,6 +114,11 @@ def _rank_news(pool: List[Dict[str, str]], keywords: List[str], limit: int) -> L
     return [it for _, it in scored[:limit]]
 
 
+def _has_actual_result(event: Dict[str, Any]) -> bool:
+    actual = (event.get("metrics") or {}).get("actual")
+    return actual is not None and actual != ""
+
+
 def attach_related_news(
     col: Collection,
     *,
@@ -162,11 +167,38 @@ def attach_related_news(
         }
     )
     for event in past:
-        outcome = _rank_news(pool, _event_keywords(event), limit_per_event)
-        if outcome != (event.get("outcome_news") or []):
-            col.update_one(
-                {"identity_key": event["identity_key"]},
-                {"$set": {"outcome_news": outcome, "status": "happened"}},
-            )
-            updated += 1
+        existing_outcome = event.get("outcome_news") or []
+        fresh_outcome = _rank_news(pool, _event_keywords(event), limit_per_event)
+        attempt_count = int(event.get("outcome_attempt_count") or 0) + 1
+
+        if fresh_outcome:
+            outcome = fresh_outcome
+            match_status = "matched"
+            matched_at = now
+        elif existing_outcome:
+            # A rotating or temporarily empty news pool must not erase a
+            # previously matched result.
+            outcome = existing_outcome
+            match_status = "matched"
+            matched_at = event.get("outcome_matched_at") or now
+        elif _has_actual_result(event):
+            outcome = []
+            match_status = "result_available"
+            matched_at = None
+        else:
+            outcome = []
+            match_status = "no_match"
+            matched_at = None
+
+        set_doc = {
+            "outcome_news": outcome,
+            "outcome_match_status": match_status,
+            "outcome_last_attempt_at": now,
+            "outcome_attempt_count": attempt_count,
+            "status": "happened",
+        }
+        if matched_at is not None:
+            set_doc["outcome_matched_at"] = matched_at
+        col.update_one({"identity_key": event["identity_key"]}, {"$set": set_doc})
+        updated += 1
     return updated

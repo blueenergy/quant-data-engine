@@ -145,3 +145,79 @@ def test_attach_outcome_news_for_past_events():
     # Pre-event related_news must remain untouched by this update.
     assert "related_news" not in set_doc
     assert col.docs[0]["related_news"][0]["title"].startswith("会前预告")
+
+
+def test_outcome_news_is_preserved_when_pool_has_no_match():
+    past = datetime.now(timezone.utc) - timedelta(hours=6)
+    existing = [{"title": "AMD大会公布新一代AI芯片路线"}]
+    col = _FakeCol(
+        [
+            {
+                "identity_key": "amd-existing",
+                "title": "AMD Advancing AI大会",
+                "event_time": past,
+                "importance": 4,
+                "status": "happened",
+                "metrics": {},
+                "related_news": [],
+                "outcome_news": existing,
+                "outcome_attempt_count": 2,
+                "outcome_matched_at": past,
+            }
+        ]
+    )
+    unrelated = {
+        "categories": {
+            "科技": [
+                {
+                    "title": "英伟达发布新的软件工具",
+                    "summary": "与本次事件无关。",
+                }
+            ]
+        }
+    }
+
+    n = attach_related_news(col, international_news_doc=unrelated, lookback_hours=72)
+
+    assert n == 1
+    set_doc = col.updates[0][1]["$set"]
+    assert set_doc["outcome_news"] == existing
+    assert set_doc["outcome_match_status"] == "matched"
+    assert set_doc["outcome_attempt_count"] == 3
+    assert "outcome_matched_at" in set_doc
+
+
+def test_outcome_status_marks_actual_result_when_news_is_absent():
+    past = datetime.now(timezone.utc) - timedelta(hours=6)
+    col = _FakeCol(
+        [
+            {
+                "identity_key": "cpi",
+                "title": "美国6月CPI年率",
+                "event_time": past,
+                "importance": 4,
+                "status": "happened",
+                "metrics": {"actual": 3.1, "forecast": 3.0, "previous": 3.2},
+                "related_news": [],
+                "outcome_news": [],
+            }
+        ]
+    )
+    unrelated = {
+        "categories": {
+            "科技": [
+                {
+                    "title": "英伟达发布新的软件工具",
+                    "summary": "与本次事件无关。",
+                }
+            ]
+        }
+    }
+
+    n = attach_related_news(col, international_news_doc=unrelated, lookback_hours=72)
+
+    assert n == 1
+    set_doc = col.updates[0][1]["$set"]
+    assert set_doc["outcome_news"] == []
+    assert set_doc["outcome_match_status"] == "result_available"
+    assert set_doc["outcome_attempt_count"] == 1
