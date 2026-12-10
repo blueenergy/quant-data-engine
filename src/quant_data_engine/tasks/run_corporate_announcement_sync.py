@@ -36,7 +36,7 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..",
 from pymongo import MongoClient, UpdateOne
 
 from quant_data_engine.config.settings import get_settings
-from quant_data_engine.tools.market_turnover.notify import send_dingtalk
+from quant_data_engine.tools.market_turnover.notify import send_dingtalk, send_feishu_webhook
 from quant_data_engine.utils.ingestion_job import record_ingestion_run
 
 logging.basicConfig(
@@ -577,7 +577,10 @@ def run_alerts(client, coll, dates: List[str], *, min_importance: int, limit: in
 
     title = f"公司公告事件 {dates[-1]}"
     message = title + "\n" + "\n".join(lines)
-    status = send_dingtalk(message)
+    status = send_feishu_webhook(message)
+    if status:
+        logger.warning("Feishu announcement alert not sent: %s; falling back to DingTalk", status)
+        status = send_dingtalk(message)
     if status:
         logger.warning("DingTalk alert not sent: %s", status)
         return {**stats, "sent": 0, "reason": status}
@@ -603,7 +606,7 @@ def main() -> int:
     p.add_argument("--date", help="Single date YYYYMMDD (default: today, Asia/Shanghai)")
     p.add_argument("--days", type=int, default=1, help="Backfill N calendar days incl. today (default 1)")
     p.add_argument("--dry-run", action="store_true", help="Fetch/classify but do not write or alert")
-    p.add_argument("--no-alert", action="store_true", help="Skip DingTalk alert")
+    p.add_argument("--no-alert", action="store_true", help="Skip alert")
     p.add_argument("--alert-min-importance", type=int, default=3, help="Alert min importance (default 3)")
     p.add_argument("--alert-limit", type=int, default=25, help="Max announcements per digest")
     args = p.parse_args()
