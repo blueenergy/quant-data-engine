@@ -413,8 +413,22 @@ def test_iedm_event_does_not_attach_generic_2026_headlines():
         {"title": "2026具身极限挑战赛决赛在京举行", "summary": ""},
         {"title": "中原证券联合主办2026债券市场高质量发展大会科创金融专场会议", "summary": ""},
         {"title": "云顶新耀星必妥®亮相2026心血管健康大会", "summary": ""},
+        # Regression after the bare-year fix: "工艺" alone still matched this.
+        {"title": "昌兴航空科创板IPO已受理 深耕航空航天工艺装备和航空航天结构件领域",
+         "summary": ""},
     ]
     assert _rank_news(pool, keywords, limit=5) == []
+
+
+def test_generic_two_char_keyword_alone_does_not_match():
+    """A generic event keyword like 工艺 must not pull in unrelated news."""
+    event = {"title": "工艺", "metric_code": None}
+    keywords = _event_keywords(event)
+    assert _rank_news(
+        [{"title": "昌兴航空科创板IPO已受理 深耕航空航天工艺装备领域", "summary": ""}],
+        keywords,
+        limit=5,
+    ) == []
 
 
 def test_iedm_relevant_headline_still_matches():

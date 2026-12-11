@@ -133,6 +133,32 @@ def _match_score(text: str, keywords: List[Tuple[str, int]]) -> Tuple[int, int]:
     return score, strong_hits
 
 
+def _is_specific_keyword(keyword: str) -> bool:
+    """Require an entity/number token, not a generic 2-char Chinese noun.
+
+    ``工艺``/``会议``/``举行`` alone are too broad: an IEDM event with the
+    keyword ``工艺`` otherwise matches any "工艺装备" company news.  Latin
+    letters, digits, or a Chinese token of >=3 chars carry enough specificity
+    for this heuristic.
+    """
+    keyword = (keyword or "").strip().lower()
+    if not keyword:
+        return False
+    if re.search(r"[a-z0-9]", keyword):
+        return True
+    return len(keyword) >= 3
+
+
+def _specific_hit_count(text: str, keywords: List[Tuple[str, int]]) -> int:
+    t = (text or "").lower()
+    return sum(
+        1
+        for keyword, _ in keywords
+        if keyword and _is_specific_keyword(keyword) and keyword in t
+    )
+
+
+
 def _clean_snippet(text: str, limit: int = 180) -> str:
     s = re.sub(r"<[^>]+>", " ", text or "")
     s = re.sub(r"\s+", " ", s).strip()
@@ -264,18 +290,22 @@ def _rank_news(
         # ("财联社12月11日讯") and would otherwise make every daily brief match
         # every event of that date.
         scores = [_match_score(item.get("title", ""), keywords)]
+        titles = [item.get("title", "")]
         if item.get("title_zh"):
             scores.append(_match_score(item["title_zh"], keywords))
+            titles.append(item["title_zh"])
         if item.get("title_original"):
             scores.append(_match_score(item["title_original"], keywords))
+            titles.append(item["title_original"])
         score = sum(value for value, _ in scores)
         strong_hits = sum(value for _, value in scores)
+        specific_hits = sum(_specific_hit_count(title, keywords) for title in titles)
         if item.get("summary") and score > 0:
             # Only reinforces a headline that already matched.
             s_score, s_strong = _match_score(item["summary"], keywords)
             score += s_score // 2
             strong_hits += s_strong
-        if score > 0 and (strong_hits > 0 or score >= 2):
+        if score > 0 and specific_hits > 0 and (strong_hits > 0 or score >= 2):
             scored.append((score, item))
     scored.sort(key=lambda x: x[0], reverse=True)
     return [it for _, it in scored[:limit]]
