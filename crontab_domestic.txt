@@ -22,6 +22,10 @@
 #      每天跑（含周末）：周六/周日的公告由次日 08:10 的 --days 3 补齐。
 10 8 * * * python -m quant_data_engine.tasks.run_corporate_announcement_sync --days 3
 
+# 0a4b. 舆情面板 demo（东财千股千评 + 个股新闻；零爬虫）
+#      千股千评盘中返回 T-1，16:10 后取当日；写入 stock_comment_daily / sentiment_docs_raw。
+10 16 * * 1-5 python /app/tools/sentiment_demo.py run --detail-top 10 --news-top 20
+
 # 0. Tushare 日线就绪探测 - 15:00 起每 30 分钟一轮（单轮最多 25 分钟）
 #     为什么不是「15:10 跑一次、轮询 6h」：probe 是常驻轮询进程，容器被重建
 #     （auto_update 滚动）会把它杀掉 —— 2026-11-18 就这样整天没开门，dispatcher
