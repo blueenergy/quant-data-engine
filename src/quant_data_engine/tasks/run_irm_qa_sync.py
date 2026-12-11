@@ -26,6 +26,7 @@ from pymongo import MongoClient
 
 from quant_data_engine.config.settings import get_settings
 from quant_data_engine.sentiment.adapters import irm_cninfo, irm_sse
+from quant_data_engine.sentiment.alerts import build_failure_message, send_failure_alert
 from quant_data_engine.sentiment.http import RateLimiter
 from quant_data_engine.sentiment.schema import BJ_TZ, utc_now
 from quant_data_engine.utils.ingestion_job import record_ingestion_run
@@ -126,6 +127,7 @@ def main() -> int:
     parser.add_argument("--max-pages-sse", type=int, default=120)
     parser.add_argument("--rate-limit", type=float, default=1.0, help="Requests per second (default 1)")
     parser.add_argument("--dry-run", action="store_true", help="Fetch/parse but do not write")
+    parser.add_argument("--no-alert", action="store_true", help="Skip failure alert")
     args = parser.parse_args()
 
     now_bj = datetime.now(BJ_TZ)
@@ -194,6 +196,19 @@ def main() -> int:
             )
         except Exception as exc:  # noqa: BLE001
             logger.warning("record_ingestion_run failed: %s", exc)
+
+        if failures and not args.no_alert:
+            alert_status = send_failure_alert(
+                build_failure_message(
+                    job=JOB,
+                    date=today,
+                    failures=failures,
+                    counts=counts,
+                    rows=total_rows,
+                )
+            )
+            if alert_status:
+                logger.warning("failure alert not sent: %s", alert_status)
 
     return 0 if not failures else 1
 
