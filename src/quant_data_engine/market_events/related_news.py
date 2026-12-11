@@ -37,11 +37,26 @@ _STOPWORD_TOKENS = {
     "小时",
     "数据",
     "报告",
+    # Generic event words: they appear in almost every conference/competition
+    # headline and carry no entity meaning.  Without this, an event title like
+    # "IEDM 2026 举行" matches any other "2026 ... 举行" news item.
+    "举行",
+    "召开",
+    "举办",
+    "大会",
+    "会议",
+    "活动",
+    "决赛",
+    "论坛",
+    "峰会",
+    "开幕",
+    "闭幕",
 }
 # Date/time fragments carry no event meaning but appear in nearly every news
 # blurb ("财联社12月11日讯"), so they must never become matching keywords.
 _DATE_FRAGMENT_RE = re.compile(
     r"^(?:20\d{2}年)?(?:\d{1,2}月)?(?:\d{1,2}日)?$"
+    r"|^(?:20\d{2})$"
     r"|^(?:20\d{2}年)?\d{1,2}月$"
     r"|^\d{1,2}日$"
     r"|^周[一二三四五六日天]$"

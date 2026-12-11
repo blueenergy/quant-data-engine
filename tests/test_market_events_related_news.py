@@ -389,3 +389,44 @@ def test_headline_still_matches_when_relevant():
     ]
     ranked = _rank_news(pool, keywords, limit=5)
     assert len(ranked) == 1
+
+
+def test_bare_year_and_generic_event_words_are_not_keywords():
+    """Bare years and generic verbs must not become entity-less keywords."""
+    keywords = _keywords_from_title(
+        "IEEE国际电子器件会议（IEDM 2026）举行，台积电或首次公开A14（1.4纳米）工艺"
+    )
+    assert "2026" not in keywords
+    assert "举行" not in keywords
+    assert "iedm" in keywords
+    assert "1.4纳米" in keywords
+
+
+def test_iedm_event_does_not_attach_generic_2026_headlines():
+    """Regression: IEDM 2026 attached 具身挑战赛/债券大会/心血管大会 via 2026+举行."""
+    event = {
+        "title": "IEEE国际电子器件会议（IEDM 2026）举行，台积电或首次公开A14（1.4纳米）工艺",
+        "metric_code": None,
+    }
+    keywords = _event_keywords(event)
+    pool = [
+        {"title": "2026具身极限挑战赛决赛在京举行", "summary": ""},
+        {"title": "中原证券联合主办2026债券市场高质量发展大会科创金融专场会议", "summary": ""},
+        {"title": "云顶新耀星必妥®亮相2026心血管健康大会", "summary": ""},
+    ]
+    assert _rank_news(pool, keywords, limit=5) == []
+
+
+def test_iedm_relevant_headline_still_matches():
+    """Guard the other side: real IEDM/A14 coverage still attaches."""
+    event = {
+        "title": "IEEE国际电子器件会议（IEDM 2026）举行，台积电或首次公开A14（1.4纳米）工艺",
+        "metric_code": None,
+    }
+    keywords = _event_keywords(event)
+    pool = [
+        {"title": "IEDM 2026：台积电A14 SRAM单元全球最小", "summary": ""},
+        {"title": "台积电首次公开A14工艺细节：1.4纳米，2028年量产", "summary": ""},
+    ]
+    ranked = _rank_news(pool, keywords, limit=5)
+    assert len(ranked) >= 1
