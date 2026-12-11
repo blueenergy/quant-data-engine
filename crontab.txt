@@ -21,6 +21,8 @@
 # 0a4b. 舆情面板 demo（东财千股千评 + 个股新闻；零爬虫）
 #      千股千评盘中返回 T-1，16:10 后取当日；写入 stock_comment_daily / sentiment_docs_raw。
 10 16 * * 1-5 python /app/tools/sentiment_demo.py run --detail-top 10 --news-top 20
+#      16:10 采集完成后入队 AI 解读（quantAnalyzer 消费；写 quant_analyzer.sentiment_board_narrative）。
+15 16 * * 1-5 python -m quant_data_engine.tasks.run_sentiment_narrative
 
 # 0a5. 亚洲指数日线（收盘后当天）— 17:05，所有亚洲市场均已收盘
 #      A股15:00 / 台湾13:30 / 日本14:00 / 韩国14:30 / 港股16:00（均为北京时间）
