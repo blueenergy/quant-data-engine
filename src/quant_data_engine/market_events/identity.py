@@ -137,9 +137,10 @@ def build_identity_key(
         return f"{IDENTITY_VERSION}:seed:{seed_id}"
     if source_name and source_row_id:
         return f"{IDENTITY_VERSION}:{source_name}:{source_row_id}"
-    if kind == "macro" and metric_code and ref_period:
-        return sha1_hex(f"{IDENTITY_VERSION}|macro|{region}|{metric_code}|{ref_period}")
     if kind == "macro":
+        # Deliberately ignores metric_code / ref_period: both are heuristic
+        # parses of the title, and a stored row written before a parse change
+        # would otherwise land on a second key and duplicate the event.
         norm_title = normalize_title(title)
         ed = event_date or ""
         return sha1_hex(f"{IDENTITY_VERSION}|macro|{region}|{norm_title}|{ed}")

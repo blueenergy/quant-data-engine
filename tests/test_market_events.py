@@ -67,22 +67,26 @@ def test_identity_key_macro_yoy_mom_distinct():
     assert key_yoy != key_core
 
 
-def test_identity_key_macro_semantic_same_code():
-    key1 = build_identity_key(
-        kind="macro",
-        region="US",
-        metric_code="CPI_YOY",
-        ref_period="2026-06",
-        title="美国6月CPI",
-    )
-    key2 = build_identity_key(
-        kind="macro",
-        region="US",
-        metric_code="CPI_YOY",
-        ref_period="2026-06",
-        title="美国CPI同比",
-    )
-    assert key1 == key2
+def test_identity_key_macro_is_title_stable_not_metric_derived():
+    """v2 keys macro rows on (region, title, date) only.
+
+    metric_code / ref_period are heuristic parses of the title; keying on them
+    meant a row written before a parse change landed on a second key and
+    duplicated the event (seen 2026-12-11: the same CPI title stored once with
+    metric_code=None and once with CORE_CPI). Different wordings of one release
+    now stay apart on purpose — merge_documents folds them into variants when
+    they do collide.
+    """
+    same = [
+        build_identity_key(kind="macro", region="US", metric_code="CPI_YOY", ref_period="2026-06",
+                           title="美国6月CPI"),
+        build_identity_key(kind="macro", region="US", metric_code=None, ref_period=None,
+                           title="美国6月CPI"),
+    ]
+    assert same[0] == same[1]
+    other_wording = build_identity_key(kind="macro", region="US", metric_code="CPI_YOY",
+                                       ref_period="2026-06", title="美国CPI同比")
+    assert same[0] != other_wording
 
 
 def test_dual_macro_sources_merge_same_identity():
