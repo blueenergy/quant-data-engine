@@ -1,0 +1,241 @@
+"""Tests for the v2 identity key and legacy migration (2026-12-11 refactor).
+
+The pre-v2 key was derived from the title, so upstream retitles created a new
+key and orphaned the old row. v2 keys on the upstream native row id when the
+source exposes one.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+from typing import Any, Dict, List, Optional
+
+from quant_data_engine.market_events.identity import (
+    build_identity_key,
+    build_legacy_identity_key,
+    normalize_title,
+)
+from quant_data_engine.market_events.normalizer import merge_documents
+from quant_data_engine.market_events.repository import upsert_events
+
+
+class _FakeCol:
+    def __init__(self, docs: Optional[List[Dict[str, Any]]] = None):
+        self.store: Dict[str, Dict[str, Any]] = {}
+        for doc in docs or []:
+            self.store[doc["identity_key"]] = dict(doc)
+
+    def find_one(self, query):
+        key = query.get("identity_key")
+        return self.store.get(key)
+
+    def insert_one(self, doc):
+        self.store[doc["identity_key"]] = dict(doc)
+
+    def update_one(self, filt, update):
+        doc = self.store.get(filt["identity_key"])
+        if doc is None:
+            return
+        for field, value in (update.get("$set") or {}).items():
+            doc[field] = value
+            if field == "identity_key":
+                # A real Mongo index moves with the field; drop the old entry.
+                if filt["identity_key"] != value:
+                    self.store.pop(filt["identity_key"], None)
+                self.store[value] = doc
+        for field in (update.get("$unset") or {}):
+            doc.pop(field, None)
+
+    def delete_one(self, filt):
+        self.store.pop(filt["identity_key"], None)
+
+
+def _raw_doc(**over) -> Dict[str, Any]:
+    now = datetime.now(timezone.utc)
+    doc = {
+        "_id": f"id-{over.get('identity_key', 'x')}",
+        "identity_key": "v2:wallstreetcn:15976",
+        "legacy_identity_key": "legacy-hash",
+        "title": "中央经济工作会议在北京举行",
+        "event_time": now + timedelta(days=1),
+        "region": "CN",
+        "category": "macro_data",
+        "event_subtype": None,
+        "symbol": None,
+        "symbol_name": None,
+        "metric_code": None,
+        "ref_period": "2026-12",
+        "importance": 4,
+        "status": "scheduled",
+        "metrics": {},
+        "sources": [{"name": "wallstreetcn", "raw_title": "中央经济工作会议在北京举行"}],
+        "source_row_ids": {"wallstreetcn": ["15976"]},
+        "updated_at": now,
+        "fetched_at": now,
+    }
+    doc.update(over)
+    return doc
+
+
+def test_key_stable_across_upstream_retitle_and_retime():
+    """The row id survives upstream edits; the title does not."""
+    k1 = build_identity_key(
+        kind="macro", region="US", title="关于特朗普罢免美联储理事库克的听证会将举行",
+        event_date="2026-12-14", source_name="wallstreetcn", source_row_id="15643",
+    )
+    k2 = build_identity_key(
+        kind="macro", region="US", title="白宫就罢免美联储理事库克举行听证会",
+        event_date="2026-12-14", source_name="wallstreetcn", source_row_id="15643",
+    )
+    assert k1 == k2
+    assert k1 == "v2:wallstreetcn:15643"
+
+
+def test_key_falls_back_to_content_hash_without_row_id():
+    k = build_identity_key(kind="macro", region="CN", title="11月零售销售环比", event_date="2026-12-16")
+    assert k.startswith("v2:") is False  # sha1 hex, not a prefixed id key
+    assert len(k) == 40
+
+
+def test_legacy_key_differs_from_v2_key():
+    kwargs = dict(kind="macro", region="CN", title="中央经济工作会议", event_date="2026-12-15")
+    assert build_identity_key(**kwargs) != build_legacy_identity_key(**kwargs)
+
+
+def test_legacy_key_is_title_derived_by_design():
+    """Sanity check the legacy formula so migration tests are meaningful."""
+    legacy = build_legacy_identity_key(
+        kind="macro", region="CN", title="中央经济工作会议（预计12月中旬召开）",
+        event_date="2026-12-15",
+    )
+    assert legacy == build_legacy_identity_key(
+        kind="macro", region="CN", title="中央经济工作会议（预计12月中旬召开）",
+        event_date="2026-12-15",
+    )
+    # Same event, retitled upstream -> different legacy key (the bug).
+    assert legacy != build_legacy_identity_key(
+        kind="macro", region="CN", title="中央经济工作会议在北京举行",
+        event_date="2026-12-09",
+    )
+
+
+def test_upsert_migrates_legacy_row_in_place():
+    """A v2 row lands; the old row is still under its title-derived key."""
+    old = {
+        "_id": "old",
+        "identity_key": "legacy-hash",
+        "title": "中央经济工作会议（预计12月中旬召开）",
+        "event_time": datetime.now(timezone.utc) + timedelta(days=4),
+        "status": "scheduled",
+        "importance": 4,
+        "sources": [{"name": "wallstreetcn"}],
+        "metrics": {},
+        "outcome_news": [{"title": "新华社通稿"}],
+    }
+    col = _FakeCol([old])
+    n = upsert_events(col, [_raw_doc()])
+    assert n == 1
+    assert "legacy-hash" not in col.store
+    migrated = col.store["v2:wallstreetcn:15976"]
+    assert migrated["title"] == "中央经济工作会议在北京举行"
+    assert migrated["source_row_ids"] == {"wallstreetcn": ["15976"]}
+    # Outcome data survives the migration.
+    assert migrated["outcome_news"] == [{"title": "新华社通稿"}]
+
+
+def test_upsert_merges_on_key_collision_instead_of_duplicating():
+    """Both the legacy row and a v2 row exist: fold old into new, drop old."""
+    now = datetime.now(timezone.utc)
+    target = {
+        "_id": "new",
+        "identity_key": "v2:wallstreetcn:15976",
+        "title": "中央经济工作会议在北京举行",
+        "event_time": now + timedelta(days=1),
+        "status": "scheduled",
+        "importance": 4,
+        "sources": [{"name": "wallstreetcn"}],
+        "metrics": {"actual": "1"},
+        "source_row_ids": {"wallstreetcn": ["15976"]},
+    }
+    old = {
+        "_id": "old",
+        "identity_key": "legacy-hash",
+        "title": "中央经济工作会议（预计12月中旬召开）",
+        "event_time": now + timedelta(days=4),
+        "status": "happened",
+        "importance": 4,
+        "sources": [{"name": "baidu"}],
+        "metrics": {"forecast": "0"},
+        "outcome_news": [{"title": "通稿"}],
+    }
+    col = _FakeCol([target, old])
+    upsert_events(col, [_raw_doc()])
+    assert "legacy-hash" not in col.store
+    merged = col.store["v2:wallstreetcn:15976"]
+    assert {s["name"] for s in merged["sources"]} == {"wallstreetcn", "baidu"}
+    assert merged["metrics"] == {"actual": "1", "forecast": "0"}
+    assert merged["outcome_news"] == [{"title": "通稿"}]
+
+
+def test_merge_documents_keeps_losing_row_as_variant():
+    """Two series colliding on one key must not silently overwrite each other."""
+    now = datetime.now(timezone.utc)
+    one_year = {
+        "identity_key": "k",
+        "title": "12月一年期贷款市场报价利率(LPR)",
+        "event_time": now,
+        "importance": 3,
+        "metric_code": "LPR_1Y",
+        "ref_period": "2026-12",
+        "region": "CN",
+        "metrics": {"actual": "3.10"},
+        "sources": [{"name": "wallstreetcn"}],
+    }
+    five_year = {
+        "identity_key": "k",
+        "title": "12月五年期贷款市场报价利率(LPR)",
+        "event_time": now,
+        "importance": 3,
+        "metric_code": "LPR_5Y",
+        "ref_period": "2026-12",
+        "region": "CN",
+        "metrics": {"actual": "3.60"},
+        "sources": [{"name": "wallstreetcn"}],
+    }
+    merged = merge_documents([one_year, five_year])
+    assert len(merged) == 1
+    doc = merged[0]
+    assert "variants" in doc
+    assert len(doc["variants"]) == 1
+    titles = {doc["title"], doc["variants"][0]["title"]}
+    assert titles == {
+        "12月一年期贷款市场报价利率(LPR)",
+        "12月五年期贷款市场报价利率(LPR)",
+    }
+    # The losing row's values survive in the variant.
+    assert doc["variants"][0]["metrics"]["actual"] in {"3.10", "3.60"}
+
+
+def test_merge_documents_promotes_higher_importance_row_to_primary():
+    now = datetime.now(timezone.utc)
+    low = {
+        "identity_key": "k",
+        "title": "低重要性",
+        "event_time": now,
+        "importance": 2,
+        "metrics": {},
+        "sources": [{"name": "wallstreetcn"}],
+    }
+    high = {
+        "identity_key": "k",
+        "title": "高重要性",
+        "event_time": now,
+        "importance": 4,
+        "metrics": {},
+        "sources": [{"name": "baidu"}],
+    }
+    merged = merge_documents([low, high])
+    doc = merged[0]
+    assert doc["title"] == "高重要性"
+    assert doc["importance"] == 4
+    assert doc["variants"][0]["title"] == "低重要性"

@@ -9,6 +9,7 @@ from typing import Any, Dict, List, Optional
 from quant_data_engine.market_events.filters import MarketEventsFilterConfig
 from quant_data_engine.market_events.identity import (
     build_identity_key,
+    build_legacy_identity_key,
     event_date_utc8,
     extract_ref_period,
     normalize_region,
@@ -72,7 +73,24 @@ def build_document(raw: Dict[str, Any], cfg: MarketEventsFilterConfig) -> Option
 
     kind = str(raw.get("identity_kind") or "macro")
     seed_id = raw.get("seed_id")
+    source_name = str(raw.get("source_name") or "unknown")
+    raw_row_id = str(raw.get("source_row_id") or "").strip()
     identity_key = build_identity_key(
+        kind=kind,
+        region=region,
+        metric_code=metric_code,
+        ref_period=ref_period,
+        symbol=symbol,
+        event_subtype=event_subtype,
+        event_date=event_date,
+        title=title,
+        seed_id=seed_id,
+        source_name=source_name,
+        source_row_id=raw_row_id or None,
+    )
+    # Kept so upsert_events() can find and migrate a row written under the
+    # pre-v2 formula instead of inserting a duplicate next to it.
+    legacy_identity_key = build_legacy_identity_key(
         kind=kind,
         region=region,
         metric_code=metric_code,
@@ -93,9 +111,7 @@ def build_document(raw: Dict[str, Any], cfg: MarketEventsFilterConfig) -> Option
     if importance < cfg.min_importance:
         return None
 
-    source_name = str(raw.get("source_name") or "unknown")
     source_row_ids: Dict[str, List[str]] = {}
-    raw_row_id = str(raw.get("source_row_id") or "").strip()
     if raw_row_id:
         source_row_ids = {source_name: [raw_row_id]}
     source_entry = {
@@ -108,6 +124,7 @@ def build_document(raw: Dict[str, Any], cfg: MarketEventsFilterConfig) -> Option
     now = _utc_now()
     return {
         "identity_key": identity_key,
+        "legacy_identity_key": legacy_identity_key,
         "title": title,
         "sources": [source_entry],
         "event_time": event_time,
@@ -164,10 +181,51 @@ def merge_source_row_ids(
     return out
 
 
+# Prefer wallstreetcn over baidu when both describe the same event.
+_SOURCE_RANK = {
+    "wallstreetcn": 0,
+    "cninfo_disclosure": 0,
+    "em_restricted": 0,
+    "em_gsrl": 0,
+    "seed": 0,
+    "baidu": 1,
+}
+
+
+def _rank_of(doc: Dict[str, Any]) -> int:
+    return min(
+        (_SOURCE_RANK.get(str(s.get("name") or ""), 9) for s in doc.get("sources") or []),
+        default=9,
+    )
+
+
+def _variant_of(doc: Dict[str, Any]) -> Dict[str, Any]:
+    """Compact snapshot of a merged-in row, kept instead of silently dropped.
+
+    Two genuinely different series can collide on one identity key (e.g. the
+    one-year and five-year LPR, or official PMI vs a private PMI). The previous
+    "last row wins" merge overwrote the first one without a trace; variants
+    preserve its title, timing and values.
+    """
+    return {
+        "title": doc.get("title"),
+        "event_time": doc.get("event_time"),
+        "importance": doc.get("importance"),
+        "metric_code": doc.get("metric_code"),
+        "ref_period": doc.get("ref_period"),
+        "region": doc.get("region"),
+        "metrics": dict(doc.get("metrics") or {}),
+        "sources": [s.get("name") for s in doc.get("sources") or [] if s.get("name")],
+    }
+
+
 def merge_documents(docs: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """Merge in-memory by identity_key (combine sources[], keep latest mutable fields)."""
-    # Prefer wallstreetcn over baidu when both present for scalar fields.
-    source_rank = {"wallstreetcn": 0, "baidu": 1, "cninfo_disclosure": 0, "em_restricted": 0, "em_gsrl": 0, "seed": 0}
+    """Merge in-memory rows sharing one identity key.
+
+    Picks a primary row by (higher importance, then lower source rank) and
+    keeps every other row's distinguishing fields in `variants[]` instead of
+    letting the last arrival overwrite the primary.
+    """
     merged: Dict[str, Dict[str, Any]] = {}
     for doc in docs:
         key = doc["identity_key"]
@@ -181,25 +239,36 @@ def merge_documents(docs: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
                 existing.setdefault("sources", []).append(src)
                 seen_names.add(src.get("name"))
 
-        existing_rank = min(
-            (source_rank.get(s.get("name"), 9) for s in existing.get("sources") or []),
-            default=9,
+        # The primary is the more important row; ties go to the better source.
+        incoming_wins = (
+            int(doc.get("importance") or 0),
+            -_rank_of(doc),
+        ) > (
+            int(existing.get("importance") or 0),
+            -_rank_of(existing),
         )
-        incoming_rank = min(
-            (source_rank.get(s.get("name"), 9) for s in doc.get("sources") or []),
-            default=9,
-        )
-        prefer_incoming = incoming_rank <= existing_rank
 
-        for field in ("event_time", "title", "importance", "status", "metric_code", "ref_period"):
-            if doc.get(field) is None:
-                continue
-            if prefer_incoming or existing.get(field) is None:
-                existing[field] = doc[field]
+        if incoming_wins:
+            # Snapshot the row we are about to replace before overwriting it.
+            variant = _variant_of(existing)
+            for field in ("event_time", "title", "importance", "status", "metric_code", "ref_period"):
+                if doc.get(field) is not None:
+                    existing[field] = doc[field]
+        else:
+            variant = _variant_of(doc)
+            for field in ("event_time", "title", "importance", "status", "metric_code", "ref_period"):
+                if existing.get(field) is None and doc.get(field) is not None:
+                    existing[field] = doc[field]
+
         existing["metrics"] = merge_metrics(existing.get("metrics"), doc.get("metrics"))
         existing["source_row_ids"] = merge_source_row_ids(
             existing.get("source_row_ids"), doc.get("source_row_ids")
         )
+        # Preserve the losing row instead of silently dropping it.
+        if variant.get("title") != existing.get("title"):
+            variants = existing.setdefault("variants", [])
+            if variant not in variants:
+                variants.append(variant)
         existing["updated_at"] = _utc_now()
     return list(merged.values())
 

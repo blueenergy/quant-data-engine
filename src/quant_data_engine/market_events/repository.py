@@ -53,58 +53,101 @@ def _merge_metrics(existing: Optional[Dict[str, Any]], incoming: Optional[Dict[s
     return out
 
 
+def _build_update(
+    existing: Dict[str, Any], doc: Dict[str, Any]
+) -> Dict[str, Any]:
+    """The $set/$unset pair applied to an existing document."""
+    update = {
+        "title": doc.get("title"),
+        "event_time": doc.get("event_time"),
+        "region": doc.get("region"),
+        "category": doc.get("category"),
+        "event_subtype": doc.get("event_subtype"),
+        "symbol": doc.get("symbol"),
+        "symbol_name": doc.get("symbol_name"),
+        "metric_code": doc.get("metric_code"),
+        "ref_period": doc.get("ref_period"),
+        "importance": doc.get("importance"),
+        "status": doc.get("status"),
+        "metrics": _merge_metrics(existing.get("metrics"), doc.get("metrics")),
+        "sources": _merge_sources(existing.get("sources"), doc.get("sources")),
+        "source_row_ids": merge_source_row_ids(
+            existing.get("source_row_ids"), doc.get("source_row_ids")
+        ),
+        "updated_at": doc.get("updated_at"),
+        "fetched_at": doc.get("fetched_at"),
+    }
+    if existing.get("llm_brief") is not None:
+        update.pop("llm_brief", None)
+    if existing.get("llm_brief_post") is not None:
+        update.pop("llm_brief_post", None)
+    if existing.get("related_news"):
+        update.pop("related_news", None)
+    if existing.get("outcome_news"):
+        update.pop("outcome_news", None)
+    # A row retired by the orphan sweep (or curated by hand) must not be
+    # resurrected as "scheduled" just because the upstream feed still
+    # lists it. Sweep-cancelled rows are revived when the row comes back.
+    existing_status = str(existing.get("status") or "")
+    unset_fields: Dict[str, Any] = {}
+    if existing_status in TERMINAL_STATUSES:
+        update.pop("status", None)
+        if existing.get("superseded_by") == ORPHAN_SWEEP_MARKER:
+            update["status"] = doc.get("status")
+            update["orphan_absent_cycles"] = 0
+            unset_fields = {
+                "superseded_at": "",
+                "superseded_reason": "",
+                "superseded_by": "",
+            }
+    op: Dict[str, Any] = {"$set": update}
+    if unset_fields:
+        op["$unset"] = unset_fields
+    return op
+
+
+def _merge_legacy_into(col: Collection, target: Dict[str, Any], legacy: Dict[str, Any]) -> None:
+    """Fold a pre-v2 row into its v2 counterpart, then delete the legacy row."""
+    update: Dict[str, Any] = {
+        "metrics": _merge_metrics(target.get("metrics"), legacy.get("metrics")),
+        "sources": _merge_sources(target.get("sources"), legacy.get("sources")),
+        "source_row_ids": merge_source_row_ids(
+            target.get("source_row_ids"), legacy.get("source_row_ids")
+        ),
+    }
+    for field in ("related_news", "outcome_news", "llm_brief", "llm_brief_post"):
+        if target.get(field) in (None, [], {}) and legacy.get(field) not in (None, [], {}):
+            update[field] = legacy[field]
+    for field in ("outcome_match_status", "outcome_matched_at", "orphan_absent_cycles"):
+        if target.get(field) is None and legacy.get(field) is not None:
+            update[field] = legacy[field]
+    col.update_one({"identity_key": target["identity_key"]}, {"$set": update})
+    col.delete_one({"identity_key": legacy["identity_key"]})
+
+
 def upsert_events(col: Collection, docs: List[Dict[str, Any]]) -> int:
     changed = 0
     for doc in docs:
         key = doc["identity_key"]
         existing = col.find_one({"identity_key": key})
+
+        # A row written under the pre-v2 formula may still sit under its old
+        # key. Adopt it in place (or fold it into the v2 row when both exist)
+        # instead of leaving a duplicate behind until retention deletes it.
+        legacy_key = doc.get("legacy_identity_key")
+        legacy = None
+        if legacy_key and legacy_key != key:
+            legacy = col.find_one({"identity_key": legacy_key})
+        if legacy is not None:
+            if existing is None:
+                col.update_one({"identity_key": legacy_key}, {"$set": {"identity_key": key}})
+                existing = col.find_one({"identity_key": key})
+            elif str(existing.get("_id")) != str(legacy.get("_id")):
+                _merge_legacy_into(col, existing, legacy)
+
         if existing:
-            update = {
-                "title": doc.get("title"),
-                "event_time": doc.get("event_time"),
-                "region": doc.get("region"),
-                "category": doc.get("category"),
-                "event_subtype": doc.get("event_subtype"),
-                "symbol": doc.get("symbol"),
-                "symbol_name": doc.get("symbol_name"),
-                "metric_code": doc.get("metric_code"),
-                "ref_period": doc.get("ref_period"),
-                "importance": doc.get("importance"),
-                "status": doc.get("status"),
-                "metrics": _merge_metrics(existing.get("metrics"), doc.get("metrics")),
-                "sources": _merge_sources(existing.get("sources"), doc.get("sources")),
-                "source_row_ids": merge_source_row_ids(
-                    existing.get("source_row_ids"), doc.get("source_row_ids")
-                ),
-                "updated_at": doc.get("updated_at"),
-                "fetched_at": doc.get("fetched_at"),
-            }
-            if existing.get("llm_brief") is not None:
-                update.pop("llm_brief", None)
-            if existing.get("llm_brief_post") is not None:
-                update.pop("llm_brief_post", None)
-            if existing.get("related_news"):
-                update.pop("related_news", None)
-            if existing.get("outcome_news"):
-                update.pop("outcome_news", None)
-            # A row retired by the orphan sweep (or curated by hand) must not be
-            # resurrected as "scheduled" just because the upstream feed still
-            # lists it. Sweep-cancelled rows are revived when the row comes back.
-            existing_status = str(existing.get("status") or "")
-            unset_fields: Dict[str, Any] = {}
-            if existing_status in TERMINAL_STATUSES:
-                update.pop("status", None)
-                if existing.get("superseded_by") == ORPHAN_SWEEP_MARKER:
-                    update["status"] = doc.get("status")
-                    update["orphan_absent_cycles"] = 0
-                    unset_fields = {
-                        "superseded_at": "",
-                        "superseded_reason": "",
-                        "superseded_by": "",
-                    }
-            op: Dict[str, Any] = {"$set": update}
-            if unset_fields:
-                op["$unset"] = unset_fields
+            op = _build_update(existing, doc)
+            op["$set"]["identity_key"] = key
             col.update_one({"identity_key": key}, op)
         else:
             col.insert_one(doc)

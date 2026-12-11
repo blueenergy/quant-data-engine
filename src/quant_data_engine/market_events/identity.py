@@ -105,6 +105,9 @@ def event_date_utc8(event_time: datetime) -> str:
     return local.strftime("%Y-%m-%d")
 
 
+IDENTITY_VERSION = "v2"
+
+
 def build_identity_key(
     *,
     kind: str,
@@ -116,7 +119,59 @@ def build_identity_key(
     event_date: Optional[str] = None,
     title: str = "",
     seed_id: Optional[str] = None,
+    source_name: Optional[str] = None,
+    source_row_id: Optional[str] = None,
 ) -> str:
+    """Build the stable identity key for a market event.
+
+    Upstream calendars retitle and re-time rows in place, and may replace a
+    forecast placeholder with the confirmed event on another date. A key
+    derived from the title therefore drifts: the old row is never upserted
+    again and lingers as a phantom event. When the source exposes a native row
+    id, that id is the only input that survives those edits, so it wins.
+
+    The "v2:" prefix marks the formula version. Rows written under the old
+    formula are migrated on the next sync by upsert_events().
+    """
+    if seed_id:
+        return f"{IDENTITY_VERSION}:seed:{seed_id}"
+    if source_name and source_row_id:
+        return f"{IDENTITY_VERSION}:{source_name}:{source_row_id}"
+    if kind == "macro" and metric_code and ref_period:
+        return sha1_hex(f"{IDENTITY_VERSION}|macro|{region}|{metric_code}|{ref_period}")
+    if kind == "macro":
+        norm_title = normalize_title(title)
+        ed = event_date or ""
+        return sha1_hex(f"{IDENTITY_VERSION}|macro|{region}|{norm_title}|{ed}")
+    if kind == "cn_report" and symbol and ref_period:
+        return sha1_hex(f"{IDENTITY_VERSION}|cn_report|{symbol}|{ref_period}")
+    if kind == "corporate" and symbol and event_subtype and event_date:
+        return sha1_hex(f"{IDENTITY_VERSION}|{event_subtype}|{symbol}|{event_date}")
+    if kind == "aggregate" and event_subtype and event_date:
+        return sha1_hex(f"{IDENTITY_VERSION}|aggregate|{event_subtype}|{event_date}|{region}")
+    fallback = "|".join(
+        x for x in [kind, region, symbol or "", event_subtype or "", event_date or "", normalize_title(title)] if x
+    )
+    return sha1_hex(f"{IDENTITY_VERSION}|{fallback}")
+
+
+def build_legacy_identity_key(
+    *,
+    kind: str,
+    region: str = "",
+    metric_code: Optional[str] = None,
+    ref_period: Optional[str] = None,
+    symbol: Optional[str] = None,
+    event_subtype: Optional[str] = None,
+    event_date: Optional[str] = None,
+    title: str = "",
+    seed_id: Optional[str] = None,
+) -> str:
+    """The pre-v2 key formula, kept so upsert can migrate legacy rows in place.
+
+    Do not extend this: new inputs belong in build_identity_key(). This exists
+    only to locate documents written before the 2026-12-11 key refactor.
+    """
     if seed_id:
         return f"seed|{seed_id}"
     if kind == "macro" and metric_code and ref_period:
