@@ -24,6 +24,10 @@ class MarketEventsFilterConfig:
     gsrl_important_types: Set[str] = field(default_factory=set)
     report_aggregate_outside_whitelist: bool = True
     us_earnings_boost_symbols: Set[str] = field(default_factory=set)
+    # Orphan sweep: cancel rows that vanished from the upstream calendar feed.
+    orphan_sweep_enabled: bool = True
+    orphan_sweep_absent_cycles: int = 2
+    orphan_sweep_sources: Set[str] = field(default_factory=lambda: {"wallstreetcn", "baidu"})
 
     @classmethod
     def from_yaml(cls) -> "MarketEventsFilterConfig":
@@ -32,6 +36,8 @@ class MarketEventsFilterConfig:
         gsrl_types = set(raw.get("gsrl", {}).get("important_event_types") or [])
         us_boost = {str(s).upper() for s in (raw.get("us_earnings_boost_symbols") or [])}
         unlock = raw.get("unlock") or {}
+        sweep = raw.get("orphan_sweep") or {}
+        sweep_sources = {str(x).strip() for x in (sweep.get("sources") or []) if str(x).strip()}
         return cls(
             min_importance=int(raw.get("min_importance", 3)),
             lookahead_days=int(raw.get("lookahead_days", 14)),
@@ -46,6 +52,9 @@ class MarketEventsFilterConfig:
                 raw.get("report", {}).get("aggregate_outside_whitelist", True)
             ),
             us_earnings_boost_symbols=us_boost,
+            orphan_sweep_enabled=bool(sweep.get("enabled", True)),
+            orphan_sweep_absent_cycles=int(sweep.get("absent_cycles_before_supersede", 2)),
+            orphan_sweep_sources=sweep_sources or {"wallstreetcn", "baidu"},
         )
 
     def symbol_allowed(self, symbol: str) -> bool:

@@ -4,14 +4,23 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set
 
 from pymongo import ASCENDING, MongoClient
 from pymongo.collection import Collection
 
+from quant_data_engine.market_events.normalizer import merge_source_row_ids
+
 logger = logging.getLogger(__name__)
 
 COLLECTION_NAME = "market_events"
+
+# Statuses that a later sync cycle must not silently roll back to "scheduled".
+# "cancelled" also covers rows retired by the orphan sweep.
+TERMINAL_STATUSES = {"cancelled", "superseded"}
+# Marks rows cancelled by the orphan sweep (as opposed to a manual curation).
+# Sweep-cancelled rows may be revived if the upstream row comes back.
+ORPHAN_SWEEP_MARKER = "orphan_sweep"
 
 
 def get_collection(client: MongoClient, db_name: str) -> Collection:
@@ -64,6 +73,9 @@ def upsert_events(col: Collection, docs: List[Dict[str, Any]]) -> int:
                 "status": doc.get("status"),
                 "metrics": _merge_metrics(existing.get("metrics"), doc.get("metrics")),
                 "sources": _merge_sources(existing.get("sources"), doc.get("sources")),
+                "source_row_ids": merge_source_row_ids(
+                    existing.get("source_row_ids"), doc.get("source_row_ids")
+                ),
                 "updated_at": doc.get("updated_at"),
                 "fetched_at": doc.get("fetched_at"),
             }
@@ -75,7 +87,25 @@ def upsert_events(col: Collection, docs: List[Dict[str, Any]]) -> int:
                 update.pop("related_news", None)
             if existing.get("outcome_news"):
                 update.pop("outcome_news", None)
-            col.update_one({"identity_key": key}, {"$set": update})
+            # A row retired by the orphan sweep (or curated by hand) must not be
+            # resurrected as "scheduled" just because the upstream feed still
+            # lists it. Sweep-cancelled rows are revived when the row comes back.
+            existing_status = str(existing.get("status") or "")
+            unset_fields: Dict[str, Any] = {}
+            if existing_status in TERMINAL_STATUSES:
+                update.pop("status", None)
+                if existing.get("superseded_by") == ORPHAN_SWEEP_MARKER:
+                    update["status"] = doc.get("status")
+                    update["orphan_absent_cycles"] = 0
+                    unset_fields = {
+                        "superseded_at": "",
+                        "superseded_reason": "",
+                        "superseded_by": "",
+                    }
+            op: Dict[str, Any] = {"$set": update}
+            if unset_fields:
+                op["$unset"] = unset_fields
+            col.update_one({"identity_key": key}, op)
         else:
             col.insert_one(doc)
         changed += 1
@@ -97,3 +127,126 @@ def cleanup_old_events(col: Collection, retention_days: int, now: Optional[datet
     cutoff = now - timedelta(days=retention_days)
     result = col.delete_many({"event_time": {"$lt": cutoff}})
     return int(result.deleted_count or 0)
+
+
+def _stored_row_ids(doc: Dict[str, Any], source: str) -> List[str]:
+    """Native upstream row ids stored for one source."""
+    stored = doc.get("source_row_ids") or {}
+    return [str(x) for x in (stored.get(source) or []) if str(x)]
+
+
+def sweep_orphan_events(
+    col: Collection,
+    *,
+    row_ids_by_source: Optional[Dict[str, Set[str]]] = None,
+    sweep_sources: Optional[Set[str]] = None,
+    min_absent_cycles: int = 2,
+    window_start: Optional[datetime] = None,
+    window_end: Optional[datetime] = None,
+    now: Optional[datetime] = None,
+) -> Dict[str, int]:
+    """Cancel rows that vanished from the upstream calendar feed.
+
+    Upstream macro calendars retitle and re-time rows in place (the
+    「关于特朗普罢免美联储理事库克的听证会将举行」 row is now
+    「白宫就罢免美联储理事库克举行听证会」, 21:00 instead of 12:02), and a
+    forecast placeholder may be replaced by the confirmed event on another date.
+    Neither the title nor our derived identity_key survives that, so the orphan
+    test uses the upstream native row id, which stays with the row.
+
+    A row is judged an orphan only when
+      1. it is still "scheduled" (past/happened rows are pruned upstream
+         routinely and must not be touched),
+      2. every calendar source it came from exposes native row ids, and none
+         of those ids is present upstream any more (rows without ids — e.g.
+         legacy documents, or sources without a stable id — are skipped: we
+         cannot tell "upstream dropped it" from "we could not look"),
+      3. it has been absent for `min_absent_cycles` consecutive cycles.
+
+    Rows are cancelled rather than deleted so the calendar keeps an audit trail.
+    """
+    now = now or datetime.now(timezone.utc)
+    live_ids = {k: {str(x) for x in (v or set())} for k, v in (row_ids_by_source or {}).items()}
+    sources = set(sweep_sources or ())
+    stats = {
+        "checked": 0,
+        "marked": 0,
+        "skipped_source": 0,
+        "skipped_no_ids": 0,
+        "reset": 0,
+    }
+    if not sources or not live_ids:
+        return stats
+
+    query: Dict[str, Any] = {"status": "scheduled"}
+    window: Dict[str, Any] = {}
+    if window_start is not None:
+        window["$gte"] = window_start
+    if window_end is not None:
+        window["$lte"] = window_end
+    query["event_time"] = window or {"$gte": now}
+
+    for doc in col.find(query):
+        if not doc.get("event_time"):
+            continue
+        src_names = {
+            str(s.get("name") or "")
+            for s in (doc.get("sources") or [])
+            if s.get("name")
+        }
+        if not src_names or not src_names.issubset(sources):
+            stats["skipped_source"] += 1
+            continue
+
+        src_names = {s for s in src_names if s in live_ids}
+        if not src_names:
+            stats["skipped_no_ids"] += 1
+            continue
+        # Every calendar source must expose ids for this row; otherwise we
+        # cannot prove the row is gone.
+        doc_ids = {s: _stored_row_ids(doc, s) for s in src_names}
+        if not all(doc_ids[s] for s in src_names):
+            stats["skipped_no_ids"] += 1
+            continue
+
+        key = doc.get("identity_key")
+        still_there = any(
+            any(row_id in live_ids.get(source, set()) for row_id in doc_ids[source])
+            for source in src_names
+        )
+        if still_there:
+            if doc.get("orphan_absent_cycles"):
+                col.update_one(
+                    {"identity_key": key},
+                    {"$set": {"orphan_absent_cycles": 0, "updated_at": now}},
+                )
+                stats["reset"] += 1
+            continue
+
+        absent = int(doc.get("orphan_absent_cycles") or 0) + 1
+        stats["checked"] += 1
+        if absent < max(1, int(min_absent_cycles)):
+            col.update_one(
+                {"identity_key": key},
+                {"$set": {"orphan_absent_cycles": absent, "updated_at": now}},
+            )
+            continue
+
+        col.update_one(
+            {"identity_key": key},
+            {
+                "$set": {
+                    "status": "cancelled",
+                    "orphan_absent_cycles": absent,
+                    "superseded_at": now,
+                    "superseded_reason": (
+                        f"orphan_sweep: 上游日历源连续 {absent} 轮未再返回该行"
+                        "（改期/撤稿/换标题），上游原生行 id 已从日历中消失"
+                    ),
+                    "superseded_by": ORPHAN_SWEEP_MARKER,
+                    "updated_at": now,
+                }
+            },
+        )
+        stats["marked"] += 1
+    return stats

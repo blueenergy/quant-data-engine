@@ -16,6 +16,7 @@ from quant_data_engine.market_events.news_store import (
     to_utc,
     upsert_news_articles,
 )
+from quant_data_engine.market_events.repository import TERMINAL_STATUSES
 
 logger = logging.getLogger(__name__)
 
@@ -377,8 +378,11 @@ def attach_related_news(
             "outcome_match_status": match_status,
             "outcome_last_attempt_at": now,
             "outcome_attempt_count": attempt_count,
-            "status": "happened",
         }
+        # A retired row (cancelled by the orphan sweep or curated by hand) keeps
+        # its terminal status — "the event time passed" does not resurrect it.
+        if str(event.get("status") or "") not in TERMINAL_STATUSES:
+            set_doc["status"] = "happened"
         if matched_at is not None:
             set_doc["outcome_matched_at"] = matched_at
         col.update_one({"identity_key": event["identity_key"]}, {"$set": set_doc})

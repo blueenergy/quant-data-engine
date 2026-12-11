@@ -11,8 +11,9 @@ from __future__ import annotations
 
 import logging
 import time
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set
 from zoneinfo import ZoneInfo
 
 import pandas as pd
@@ -63,6 +64,7 @@ def _row_to_raw(row: pd.Series, *, source_name: str) -> Dict[str, Any]:
     revised = _safe_float(row.get("修正"))
     if revised is not None:
         previous = revised
+    raw_row_id = str(row.get("id") or "").strip()
     return {
         "identity_kind": "macro",
         "source_name": source_name,
@@ -78,6 +80,10 @@ def _row_to_raw(row: pd.Series, *, source_name: str) -> Dict[str, Any]:
             "revised": revised,
         },
         "url": str(row.get("链接") or row.get("url") or ""),
+        # Wall Street CN exposes a stable primary key for each calendar row.
+        # Upstream retitles and re-times rows in place, so this id — not the
+        # title — is what tells us "this row is still there".
+        "source_row_id": raw_row_id or None,
     }
 
 
@@ -97,7 +103,7 @@ def _fetch_ws_day(date: str, session: requests.Session) -> pd.DataFrame:
     items = ((payload.get("data") or {}).get("items")) or []
     if not items:
         return pd.DataFrame(
-            columns=["时间", "地区", "事件", "重要性", "今值", "预期", "前值", "修正", "链接"]
+            columns=["时间", "地区", "事件", "重要性", "今值", "预期", "前值", "修正", "链接", "id"]
         )
 
     rows: List[Dict[str, Any]] = []
@@ -113,6 +119,7 @@ def _fetch_ws_day(date: str, session: requests.Session) -> pd.DataFrame:
             continue
         rows.append(
             {
+                "id": str(item.get("id") or ""),
                 "时间": time_str,
                 "地区": item.get("country") or "",
                 "事件": item.get("title") or item.get("event") or "",
@@ -168,71 +175,130 @@ def _fetch_baidu_day(date: str, session: requests.Session) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
-def fetch_macro_ws(dates: List[str]) -> List[Dict[str, Any]]:
-    out: List[Dict[str, Any]] = []
+@dataclass
+class MacroFetchResult:
+    """Result of one calendar-feed fetch cycle.
+
+    `ok_dates` are the days whose request succeeded (an empty day still counts
+    as ok — upstream legitimately has no row). `failed_dates` are the days we
+    could not look at. `row_ids` holds the upstream native row ids seen on ok
+    days, keyed by source name.
+    """
+
+    rows: List[Dict[str, Any]] = field(default_factory=list)
+    ok_dates: Set[str] = field(default_factory=set)
+    failed_dates: Set[str] = field(default_factory=set)
+    row_ids: Dict[str, Set[str]] = field(default_factory=dict)
+
+    @property
+    def complete(self) -> bool:
+        """True when every requested day was fetched (needed for orphan sweeps)."""
+        return not self.failed_dates
+
+
+def fetch_macro_ws_with_status(dates: List[str]) -> MacroFetchResult:
+    """Fetch Wall Street CN calendar rows plus per-day fetch status.
+
+    A date counts as "ok" when the request succeeded — including when upstream
+    legitimately returned no rows for that day. The orphan sweep needs this
+    distinction: a day whose fetch failed must not be treated as "upstream
+    dropped every row", otherwise a network blip would cancel live events.
+    """
+    result = MacroFetchResult()
     session = requests.Session()
     empty_days = 0
     for d in dates:
         try:
             df = _fetch_ws_day(d, session)
-            if df is None or df.empty:
-                empty_days += 1
-                continue
-            for _, row in df.iterrows():
-                try:
-                    out.append(_row_to_raw(row, source_name="wallstreetcn"))
-                except Exception as e:
-                    logger.debug("macro_ws row skip %s: %s", d, e)
         except Exception as e:
             logger.warning("macro_info_ws failed for %s: %s", d, e)
+            result.failed_dates.add(d)
+            continue
+        result.ok_dates.add(d)
+        if df is None or df.empty:
+            empty_days += 1
+            continue
+        for _, row in df.iterrows():
+            try:
+                raw = _row_to_raw(row, source_name="wallstreetcn")
+            except Exception as e:
+                logger.debug("macro_ws row skip %s: %s", d, e)
+                continue
+            result.rows.append(raw)
+            row_id = str(raw.get("source_row_id") or "")
+            if row_id:
+                result.row_ids.setdefault("wallstreetcn", set()).add(row_id)
     if empty_days:
         logger.info("macro_info_ws: %s/%s days had no events", empty_days, len(dates))
-    return out
+    return result
 
 
-def fetch_macro_baidu(dates: List[str]) -> List[Dict[str, Any]]:
-    out: List[Dict[str, Any]] = []
+def fetch_macro_ws(dates: List[str]) -> List[Dict[str, Any]]:
+    return fetch_macro_ws_with_status(dates).rows
+
+
+def fetch_macro_baidu_with_status(dates: List[str]) -> MacroFetchResult:
+    """Fetch Baidu calendar rows plus per-day fetch status.
+
+    When the feed is blocked (HTTP 403 / soft ban) the remaining days are
+    skipped entirely; those dates must NOT be reported as ok, otherwise the
+    orphan sweep would treat "we could not look" as "upstream removed it".
+
+    Baidu exposes no native row id, so `row_ids` stays empty and rows from
+    this source cannot be judged by id.
+    """
+    result = MacroFetchResult()
     session = requests.Session()
     blocked = False
     for i, d in enumerate(dates):
         if blocked:
-            break
+            result.failed_dates.add(d)
+            continue
         try:
             if i:
                 time.sleep(_BAIDU_PAUSE_SEC)
             df = _fetch_baidu_day(d, session)
-            if df is None or df.empty:
-                continue
-            for _, row in df.iterrows():
-                try:
-                    date_part = str(row.get("日期") or d)
-                    time_part = str(row.get("时间") or "09:00")
-                    if len(date_part) == 8 and date_part.isdigit():
-                        date_part = f"{date_part[:4]}-{date_part[4:6]}-{date_part[6:8]}"
-                    date_part = date_part[:10]
-                    if len(time_part) == 5:
-                        dt_str = f"{date_part} {time_part}:00"
-                    else:
-                        dt_str = f"{date_part} {time_part}"
-                    raw = {
-                        "事件": row.get("事件"),
-                        "地区": row.get("地区"),
-                        "时间": dt_str,
-                        "重要性": row.get("重要性"),
-                        "预期": row.get("预期"),
-                        "前值": row.get("前值"),
-                        "今值": row.get("公布"),
-                        "链接": "",
-                    }
-                    out.append(_row_to_raw(pd.Series(raw), source_name="baidu"))
-                except Exception as e:
-                    logger.debug("macro_baidu row skip %s: %s", d, e)
         except PermissionError as e:
             logger.warning("%s — skipping remaining baidu days this cycle", e)
             blocked = True
+            result.failed_dates.add(d)
+            continue
         except Exception as e:
             logger.warning("news_economic_baidu failed for %s: %s", d, e)
-    return out
+            result.failed_dates.add(d)
+            continue
+        result.ok_dates.add(d)
+        if df is None or df.empty:
+            continue
+        for _, row in df.iterrows():
+            try:
+                date_part = str(row.get("日期") or d)
+                time_part = str(row.get("时间") or "09:00")
+                if len(date_part) == 8 and date_part.isdigit():
+                    date_part = f"{date_part[:4]}-{date_part[4:6]}-{date_part[6:8]}"
+                date_part = date_part[:10]
+                if len(time_part) == 5:
+                    dt_str = f"{date_part} {time_part}:00"
+                else:
+                    dt_str = f"{date_part} {time_part}"
+                raw = {
+                    "事件": row.get("事件"),
+                    "地区": row.get("地区"),
+                    "时间": dt_str,
+                    "重要性": row.get("重要性"),
+                    "预期": row.get("预期"),
+                    "前值": row.get("前值"),
+                    "今值": row.get("公布"),
+                    "链接": "",
+                }
+                result.rows.append(_row_to_raw(pd.Series(raw), source_name="baidu"))
+            except Exception as e:
+                logger.debug("macro_baidu row skip %s: %s", d, e)
+    return result
+
+
+def fetch_macro_baidu(dates: List[str]) -> List[Dict[str, Any]]:
+    return fetch_macro_baidu_with_status(dates).rows
 
 
 def date_range_yyyymmdd(start: datetime, days: int, *, back_days: int = 0) -> List[str]:

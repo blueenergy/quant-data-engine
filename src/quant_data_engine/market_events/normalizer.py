@@ -94,6 +94,10 @@ def build_document(raw: Dict[str, Any], cfg: MarketEventsFilterConfig) -> Option
         return None
 
     source_name = str(raw.get("source_name") or "unknown")
+    source_row_ids: Dict[str, List[str]] = {}
+    raw_row_id = str(raw.get("source_row_id") or "").strip()
+    if raw_row_id:
+        source_row_ids = {source_name: [raw_row_id]}
     source_entry = {
         "name": source_name,
         "url": raw.get("url") or "",
@@ -117,6 +121,7 @@ def build_document(raw: Dict[str, Any], cfg: MarketEventsFilterConfig) -> Option
         "importance": importance,
         "status": str(raw.get("status") or "scheduled"),
         "metrics": metrics,
+        "source_row_ids": source_row_ids,
         "impact_tags": list(raw.get("impact_tags") or []),
         "llm_brief": None,
         "related_news": [],
@@ -135,6 +140,27 @@ def merge_metrics(
         if value is None or value == "":
             continue
         out[key] = value
+    return out
+
+
+def merge_source_row_ids(
+    existing: Optional[Dict[str, Any]],
+    incoming: Optional[Dict[str, Any]],
+) -> Dict[str, List[str]]:
+    """Union of upstream native row ids per source (ids are append-only)."""
+    out: Dict[str, List[str]] = {}
+    for source, ids in (existing or {}).items():
+        vals = [str(x) for x in (ids or []) if str(x)]
+        if vals:
+            out[str(source)] = vals
+    for source, ids in (incoming or {}).items():
+        vals = [str(x) for x in (ids or []) if str(x)]
+        if not vals:
+            continue
+        cur = out.setdefault(str(source), [])
+        for val in vals:
+            if val not in cur:
+                cur.append(val)
     return out
 
 
@@ -171,6 +197,9 @@ def merge_documents(docs: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
             if prefer_incoming or existing.get(field) is None:
                 existing[field] = doc[field]
         existing["metrics"] = merge_metrics(existing.get("metrics"), doc.get("metrics"))
+        existing["source_row_ids"] = merge_source_row_ids(
+            existing.get("source_row_ids"), doc.get("source_row_ids")
+        )
         existing["updated_at"] = _utc_now()
     return list(merged.values())
 

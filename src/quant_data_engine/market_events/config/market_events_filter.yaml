@@ -33,3 +33,17 @@ us_earnings_boost_symbols:
   - AMZN
   - META
   - TSLA
+
+# Orphan sweep: upstream calendar feeds retitle / re-date rows (a "预计…" forecast
+# placeholder becomes the confirmed event on its real date). identity_key is a
+# hash of (kind|region|title|date), so the old row never gets upserted again and
+# lingers as a phantom "未开始" event. Rows that vanish from the upstream feed
+# for N consecutive cycles are cancelled and marked with superseded_* metadata.
+# Only volatile calendar sources are swept — seed / exchange-disclosure rows are
+# hand-maintained and must not be touched.
+orphan_sweep:
+  enabled: true
+  absent_cycles_before_supersede: 2
+  sources:
+    - wallstreetcn
+    - baidu

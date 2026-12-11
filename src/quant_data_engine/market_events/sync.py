@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set
 from zoneinfo import ZoneInfo
 
 from pymongo import MongoClient
@@ -13,8 +13,8 @@ from quant_data_engine.market_events.adapters import (
     fetch_cn_gsrl,
     fetch_cn_report,
     fetch_cn_unlock,
-    fetch_macro_baidu,
-    fetch_macro_ws,
+    fetch_macro_baidu_with_status,
+    fetch_macro_ws_with_status,
     fetch_seed_events,
 )
 from quant_data_engine.market_events.adapters.macro import date_range_yyyymmdd
@@ -24,6 +24,7 @@ from quant_data_engine.market_events.repository import (
     cleanup_old_events,
     get_collection,
     mark_past_events_happened,
+    sweep_orphan_events,
     upsert_events,
 )
 from quant_data_engine.market_events.news_store import get_news_collection
@@ -50,8 +51,10 @@ def run_sync_cycle(
     dates = date_range_yyyymmdd(day0, cfg.lookahead_days, back_days=lookback)
 
     raw_events: List[Dict[str, Any]] = []
-    raw_events.extend(fetch_macro_ws(dates))
-    raw_events.extend(fetch_macro_baidu(dates))
+    ws_result = fetch_macro_ws_with_status(dates)
+    baidu_result = fetch_macro_baidu_with_status(dates)
+    raw_events.extend(ws_result.rows)
+    raw_events.extend(baidu_result.rows)
     raw_events.extend(fetch_cn_report(cfg, window_start, window_end))
     raw_events.extend(fetch_cn_unlock(cfg, window_start, window_end))
     raw_events.extend(fetch_cn_gsrl(cfg, dates))
@@ -67,6 +70,26 @@ def run_sync_cycle(
     col = get_collection(client, db_name)
     upserted = upsert_events(col, merged)
     status_flipped = mark_past_events_happened(col, now)
+
+    sweep_stats: Dict[str, int] = {}
+    if cfg.orphan_sweep_enabled:
+        # Only judge a source when every requested day was fetched: a failed
+        # fetch means "we could not look", not "upstream removed the row".
+        row_ids: Dict[str, Set[str]] = {}
+        if ws_result.complete:
+            row_ids["wallstreetcn"] = ws_result.row_ids.get("wallstreetcn", set())
+        if baidu_result.complete:
+            row_ids["baidu"] = baidu_result.row_ids.get("baidu", set())
+        sweep_stats = sweep_orphan_events(
+            col,
+            row_ids_by_source=row_ids,
+            sweep_sources=cfg.orphan_sweep_sources,
+            min_absent_cycles=cfg.orphan_sweep_absent_cycles,
+            window_start=window_start,
+            window_end=window_end,
+            now=now,
+        )
+
     deleted = cleanup_old_events(col, cfg.retention_days, now)
 
     intl_doc = None
@@ -92,7 +115,7 @@ def run_sync_cycle(
 
     logger.info(
         "[MarketEventsSync] raw=%s merged=%s upserted=%s status_flipped=%s "
-        "deleted_old=%s related_updated=%s lookback=%sd",
+        "deleted_old=%s related_updated=%s lookback=%sd orphan_sweep=%s",
         len(raw_events),
         len(merged),
         upserted,
@@ -100,6 +123,7 @@ def run_sync_cycle(
         deleted,
         related_updated,
         lookback,
+        sweep_stats,
     )
     return {
         "raw_count": len(raw_events),
@@ -109,4 +133,5 @@ def run_sync_cycle(
         "deleted_old": deleted,
         "related_updated": related_updated,
         "lookback_days": lookback,
+        "orphan_sweep": sweep_stats,
     }
