@@ -125,6 +125,10 @@ def build_payload(data_db, trade_date: str) -> Optional[Dict[str, Any]]:
     summary = _summary(docs)
     attn_key = lambda d: _num(d.get("attention_index")) or -1.0  # noqa: E731
     top = sorted(docs, key=attn_key, reverse=True)[:20]
+    top_pct = [_num(d.get("pct_chg")) for d in top]
+    top_up = sum(1 for x in top_pct if x is not None and x > 0)
+    top_down = sum(1 for x in top_pct if x is not None and x < 0)
+    top_flat = len(top) - top_up - top_down
 
     divergence: List[Dict[str, Any]] = []
     if summary.get("attention_p80") is not None and summary.get("inst_p20") is not None:
@@ -172,6 +176,8 @@ def build_payload(data_db, trade_date: str) -> Optional[Dict[str, Any]]:
     return {
         "trade_date": trade_date,
         "summary": summary,
+        "top_summary": {"up": top_up, "down": top_down, "flat": top_flat},
+        "divergence_count": len(divergence),
         "top": [_pick(d) for d in top],
         "divergence": [_pick(d) for d in divergence],
         "keywords": keywords,
