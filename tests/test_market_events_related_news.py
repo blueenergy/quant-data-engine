@@ -4,7 +4,12 @@ from datetime import datetime, timedelta, timezone
 
 import mongomock
 
-from quant_data_engine.market_events.related_news import attach_related_news
+from quant_data_engine.market_events.related_news import (
+    _event_keywords,
+    _keywords_from_title,
+    _rank_news,
+    attach_related_news,
+)
 from quant_data_engine.market_events.news_store import get_news_collection
 
 
@@ -345,3 +350,42 @@ def test_invalid_legacy_outcome_is_dropped():
     set_doc = col.updates[0][1]["$set"]
     assert set_doc["outcome_news"] == []
     assert set_doc["outcome_match_status"] == "no_match"
+
+
+def test_date_fragments_are_not_keywords():
+    """「12月11日」 appears in nearly every news blurb; it must not match."""
+    keywords = _keywords_from_title("12月11日：美国政府拨款到期日")
+    assert "12月11日" not in keywords
+    assert "11日" not in keywords
+    assert "美国政府拨款到期日" in keywords
+
+
+def test_dated_summary_does_not_pull_unrelated_news():
+    """Regression: 2026-12-11 美国政府拨款到期日 matched five tech headlines.
+
+    Every 财联社 summary opens with 「财联社12月11日讯」, so the date keyword
+    matched all of them once summaries were scanned.
+    """
+    event = {"title": "12月11日：美国政府拨款到期日", "metric_code": None}
+    keywords = _event_keywords(event)
+    pool = [
+        {"title": "DeepSeek谋IPO 估值或冲破1.6万亿超越阿里巴巴",
+         "summary": "《科创板日报》12月11日讯 12月10日有报道称，AI大模型创业公司…"},
+        {"title": "IBM画出“量子计算大饼”：10年内潜在年收入达300亿美元",
+         "summary": "财联社12月11日讯 伴随着近期后量子加密成为市场焦点…"},
+        {"title": "以色列政坛迎重大变局：埃森科特就任总理",
+         "summary": "财联社12月11日讯 综合央视新闻等媒体报道…"},
+    ]
+    assert _rank_news(pool, keywords, limit=5) == []
+
+
+def test_headline_still_matches_when_relevant():
+    """Guard the other side: real coverage still attaches."""
+    event = {"title": "12月11日：美国政府拨款到期日", "metric_code": None}
+    keywords = _event_keywords(event)
+    pool = [
+        {"title": "美国政府拨款到期日临近 两党磋商未果",
+         "summary": "财联社12月11日讯 拨款法案仍卡在参议院。"},
+    ]
+    ranked = _rank_news(pool, keywords, limit=5)
+    assert len(ranked) == 1

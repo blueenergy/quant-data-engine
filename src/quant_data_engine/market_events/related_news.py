@@ -38,6 +38,19 @@ _STOPWORD_TOKENS = {
     "数据",
     "报告",
 }
+# Date/time fragments carry no event meaning but appear in nearly every news
+# blurb ("财联社12月11日讯"), so they must never become matching keywords.
+_DATE_FRAGMENT_RE = re.compile(
+    r"^(?:20\d{2}年)?(?:\d{1,2}月)?(?:\d{1,2}日)?$"
+    r"|^(?:20\d{2}年)?\d{1,2}月$"
+    r"|^\d{1,2}日$"
+    r"|^周[一二三四五六日天]$"
+    r"|^(?:上午|下午|晚间|早间|盘中|盘后)\d{1,2}[：:]\d{2}$"
+)
+
+
+def _is_date_fragment(text: str) -> bool:
+    return bool(_DATE_FRAGMENT_RE.match((text or "").strip()))
 _METRIC_ALIASES: Dict[str, List[str]] = {
     "CPI": ["cpi", "消费者物价", "居民消费价格", "通胀"],
     "CPI_YOY": ["cpi", "消费者物价", "同比", "年率", "通胀"],
@@ -75,7 +88,7 @@ def _keywords_from_title(title: str) -> List[str]:
     out = []
     for p in parts:
         p = p.strip()
-        if len(p) < 2 or p.lower() in _STOPWORD_TOKENS:
+        if len(p) < 2 or p.lower() in _STOPWORD_TOKENS or _is_date_fragment(p):
             continue
         out.append(p.lower())
         stripped = p
@@ -84,7 +97,11 @@ def _keywords_from_title(title: str) -> List[str]:
                 stripped = stripped[len(prefix):]
                 break
         stripped = re.sub(r"^(?:20\d{2}年)?\d{1,2}月", "", stripped)
-        if len(stripped) >= 2 and stripped.lower() != p.lower():
+        if (
+            len(stripped) >= 2
+            and stripped.lower() != p.lower()
+            and not _is_date_fragment(stripped)
+        ):
             out.append(stripped.lower())
     return out[:6]
 
@@ -228,15 +245,21 @@ def _rank_news(
     for item in pool:
         if not item.get("title"):
             continue
+        # Relevance is decided by the headline. Summaries open with boilerplate
+        # ("财联社12月11日讯") and would otherwise make every daily brief match
+        # every event of that date.
         scores = [_match_score(item.get("title", ""), keywords)]
         if item.get("title_zh"):
             scores.append(_match_score(item["title_zh"], keywords))
         if item.get("title_original"):
             scores.append(_match_score(item["title_original"], keywords))
-        if item.get("summary"):
-            scores.append(_match_score(item["summary"], keywords))
         score = sum(value for value, _ in scores)
         strong_hits = sum(value for _, value in scores)
+        if item.get("summary") and score > 0:
+            # Only reinforces a headline that already matched.
+            s_score, s_strong = _match_score(item["summary"], keywords)
+            score += s_score // 2
+            strong_hits += s_strong
         if score > 0 and (strong_hits > 0 or score >= 2):
             scored.append((score, item))
     scored.sort(key=lambda x: x[0], reverse=True)
