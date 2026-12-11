@@ -30,6 +30,8 @@
 # 0a4d. 投资者互动问答（深交所互动易 + 上证e互动，Tushare irm_qa 字段对齐；写 quant_data.irm_qa）
 #      10:35/15:35/16:35/21:35 对齐 Tushare 更新时点；--lookback-days 3 用于补跑/周末。
 35 10,15,16,21 * * 1-5 python -m quant_data_engine.tasks.run_irm_qa_sync --lookback-days 3
+#      16:50 生成持仓/自选 + Q&A Top20 的 AI 摘要（quantAnalyzer 消费）
+50 16 * * 1-5 python -m quant_data_engine.tasks.run_irm_qa_summary
 
 # 0a4b. 舆情面板 demo（东财千股千评 + 个股新闻；零爬虫）
 #      千股千评盘中返回 T-1，16:10 后取当日；写入 stock_comment_daily / sentiment_docs_raw。
