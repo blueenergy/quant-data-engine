@@ -14,6 +14,14 @@ Design rules (see llm-wiki ``notes/supply-chain-schema-design.md``):
 * ``cp_entity_id`` stays null when unknown; nothing is guessed;
 * raw names are preserved in ``cp_name_raw`` and never overwritten.
 
+.. warning::
+   ``n_disclosed`` in ``supply_chain_disclosure`` means **rows the vendor kept**,
+   not rows the company disclosed.  The vendor silently truncates: for 000983
+   FY2025 it kept 2 of 5 suppliers and 2 of 5 customers, dropping exactly the
+   counterparties without an A-share code, while the filed annual report lists
+   five on each side.  Treat coverage as a vendor property and measure it
+   against the source document before using it as a disclosure variable.
+
 Usage::
 
     python -m quant_data_engine.tasks.run_supply_chain_import --init-schema
@@ -455,7 +463,6 @@ def build_entities(
         if entity is None:
             entity = {
                 "_id": f"LISTED:{code}",
-                "uscc": None,
                 "kind": "listed",
                 "status": "listed_only",
                 "listed_codes": [{"code": code, "exchange": None, "valid_from": None, "valid_to": None}],
@@ -569,7 +576,18 @@ def init_schema(db: Any) -> Dict[str, List[str]]:
     db[COLL_DISCLOSURE].create_index([("year", 1), ("side", 1)], name="q_year_side")
     created[COLL_DISCLOSURE] = ["uq_focus_year_side", "q_year_side"]
 
-    db[COLL_ENTITY].create_index([("uscc", 1)], name="uq_uscc", unique=True, sparse=True)
+    # uscc is only indexed when it is a real string: a sparse index still
+    # rejects a second `null`, and every unresolved entity omits the field.
+    existing = db[COLL_ENTITY].index_information()
+    if "uq_uscc" in existing and "partialFilterExpression" not in existing["uq_uscc"]:
+        logger.info("dropping legacy uq_uscc index and recreating as partial")
+        db[COLL_ENTITY].drop_index("uq_uscc")
+    db[COLL_ENTITY].create_index(
+        [("uscc", 1)],
+        name="uq_uscc",
+        unique=True,
+        partialFilterExpression={"uscc": {"$type": "string"}},
+    )
     db[COLL_ENTITY].create_index([("names.norm", 1)], name="q_name_norm")
     db[COLL_ENTITY].create_index([("listed_codes.code", 1)], name="q_listed_code")
     created[COLL_ENTITY] = ["uq_uscc", "q_name_norm", "q_listed_code"]
@@ -598,8 +616,13 @@ def write_docs(coll: Any, docs: Sequence[Dict[str, Any]], batch_size: int = 1000
     written = 0
     for start in range(0, len(docs), batch_size):
         chunk = docs[start:start + batch_size]
-        operations = [UpdateOne({"_id": doc["_id"]}, {"$set": doc}, upsert=True) for doc in chunk]
-        result = coll.bulk_write(operations, ordered=False)
+        # The filter already carries _id; $set must not touch the immutable field.
+        operations = [
+            UpdateOne({"_id": doc["_id"]}, {"$set": {k: v for k, v in doc.items() if k != "_id"}},
+                      upsert=True)
+            for doc in chunk
+        ]
+        coll.bulk_write(operations, ordered=False)
         written += len(chunk)
         logger.info("upserted %s/%s into %s", written, len(docs), coll.name)
     return written
