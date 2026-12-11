@@ -110,7 +110,11 @@ def run_sync_cycle(
         international_news_doc=intl_doc,
         domestic_news_fetcher=domestic_fetcher,
         news_store_col=news_store_col,
-        lookback_hours=max(24, lookback * 24),
+        # Re-running the outcome check is cheap and revalidates stored matches
+        # against the current rules, so cover every event still inside the
+        # retention window instead of just the sync lookback: legacy
+        # misattachments older than 72h would otherwise survive until deletion.
+        lookback_hours=max(72, cfg.retention_days * 24),
     )
 
     logger.info(
