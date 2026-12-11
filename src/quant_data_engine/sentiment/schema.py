@@ -210,6 +210,25 @@ def make_dedup_key(*parts: Any) -> str:
     return hashlib.sha1(blob.encode("utf-8")).hexdigest()
 
 
+def normalize_title(title: Any, company_name: Any = "") -> str:
+    """Normalize an announcement title for cross-source joins.
+
+    Strips an exact leading ``公司名:`` / ``公司名：`` prefix (Eastmoney adds
+    one, CNINFO does not), then removes whitespace and punctuation.  The result
+    keeps only CJK characters, ASCII letters and digits.
+    """
+    text = clean_text(title)
+    name = clean_text(company_name)
+    if name:
+        for sep in (":", "："):
+            prefix = f"{name}{sep}"
+            if text.startswith(prefix):
+                text = text[len(prefix):]
+                break
+    text = re.sub(r"[\s　]+", "", text)
+    return re.sub(r"[^一-鿿A-Za-z0-9]", "", text)
+
+
 def utc_now() -> datetime:
     return datetime.now(UTC)
 
@@ -220,6 +239,7 @@ __all__ = [
     "clean_text",
     "format_bj_time",
     "make_dedup_key",
+    "normalize_title",
     "parse_sse_time",
     "to_bj_datetime",
     "to_trade_date",

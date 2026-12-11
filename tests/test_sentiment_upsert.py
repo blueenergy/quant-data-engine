@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 
 import mongomock
 
+from quant_data_engine.sentiment.schema import normalize_title
 from quant_data_engine.tasks.run_cninfo_announcement_sync import upsert_announcements
 from quant_data_engine.tasks.run_irm_qa_sync import upsert_irm_qa
 
@@ -63,3 +64,9 @@ def test_upsert_announcements_merges_sources_by_content_hash():
     assert set(doc["sources"]) == {"eastmoney_notice", "cninfo"}
     assert doc["source_ids"] == {"eastmoney_notice": "AN1", "cninfo": "1225670902"}
     assert coll.count_documents({}) == 1
+
+
+def test_normalize_title_strips_company_prefix_and_punctuation():
+    assert normalize_title("宏英智能:关于董事会换届选举的公告", "宏英智能") == "关于董事会换届选举的公告"
+    assert normalize_title("关于独立董事任期届满辞职的公告", "金埔园林") == "关于独立董事任期届满辞职的公告"
+    assert normalize_title("  公司：关于 2026 年中期分红（预案）的公告 ", "公司") == "关于2026年中期分红预案的公告"

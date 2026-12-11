@@ -36,6 +36,7 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..",
 from pymongo import MongoClient, UpdateOne
 
 from quant_data_engine.config.settings import get_settings
+from quant_data_engine.sentiment.schema import normalize_title
 from quant_data_engine.tools.market_turnover.notify import send_dingtalk, send_feishu_webhook
 from quant_data_engine.utils.ingestion_job import record_ingestion_run
 
@@ -307,6 +308,7 @@ def fetch_announcements(date_yyyymmdd: str) -> List[Dict[str, Any]]:
                 "symbol": to_symbol(ts_code),
                 "name": name,
                 "title": title,
+                "title_norm": normalize_title(title, name),
                 "announcement_type": _clean_text(row.get("公告类型")),
                 "ann_date": ann_date,
                 "url": url,

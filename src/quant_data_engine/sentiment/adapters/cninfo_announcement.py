@@ -26,6 +26,7 @@ from quant_data_engine.sentiment.schema import (
     BJ_TZ,
     clean_text,
     make_dedup_key,
+    normalize_title,
     to_bj_datetime,
     to_trade_date,
     to_ts_code,
@@ -103,14 +104,16 @@ def normalize_row(row: Dict[str, Any], column: str = "") -> Optional[Dict[str, A
     adjunct_url = str(row.get("adjunctUrl") or "").strip()
     pdf_url = f"{STATIC_BASE}{adjunct_url}" if adjunct_url else ""
     org_id = str(row.get("orgId") or "").strip()
+    name = _strip_em(row.get("secName"))
 
     return {
         "source": SOURCE,
         "source_id": announcement_id,
         "ann_date": ann_date,
         "ts_code": ts_code,
-        "name": _strip_em(row.get("secName")),
+        "name": name,
         "title": title,
+        "title_norm": normalize_title(title, name),
         "url": pdf_url,
         # CNINFO gives a date, not a publish timestamp; keep null for Tushare parity.
         "rec_time": None,
