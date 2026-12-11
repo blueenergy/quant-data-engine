@@ -125,6 +125,43 @@ def _merge_legacy_into(col: Collection, target: Dict[str, Any], legacy: Dict[str
     col.delete_one({"identity_key": legacy["identity_key"]})
 
 
+def _find_by_row_id(col: Collection, doc: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Find any document already holding one of this row's upstream ids."""
+    for source, ids in (doc.get("source_row_ids") or {}).items():
+        for row_id in ids:
+            found = col.find_one({f"source_row_ids.{source}": str(row_id)})
+            if found is not None:
+                return found
+    return None
+
+
+def _merge_duplicate_row_ids(col: Collection, target: Dict[str, Any]) -> int:
+    """Fold any other document sharing this row's upstream ids into it.
+
+    Upstream may retitle a row without changing its id. The new title then lands
+    on a fresh v2 key while the old row keeps the same source_row_ids under its
+    old key; the sweep sees the id still upstream and leaves both alone. Merge
+    the strays into the surviving row.
+    """
+    # Re-read so the id list reflects this cycle's $set.
+    target = col.find_one({"identity_key": target["identity_key"]}) or target
+    merged = 0
+    for source, ids in (target.get("source_row_ids") or {}).items():
+        for row_id in ids:
+            strays = list(
+                col.find(
+                    {
+                        f"source_row_ids.{source}": str(row_id),
+                        "identity_key": {"$ne": target["identity_key"]},
+                    }
+                )
+            )
+            for stray in strays:
+                _merge_legacy_into(col, target, stray)
+                merged += 1
+    return merged
+
+
 def upsert_events(col: Collection, docs: List[Dict[str, Any]]) -> int:
     changed = 0
     for doc in docs:
@@ -145,10 +182,22 @@ def upsert_events(col: Collection, docs: List[Dict[str, Any]]) -> int:
             elif str(existing.get("_id")) != str(legacy.get("_id")):
                 _merge_legacy_into(col, existing, legacy)
 
+        # The upstream id is the authoritative identity: a title rewrite leaves
+        # the old row under its title-derived key while the new one lands here.
+        if existing is None:
+            by_id = _find_by_row_id(col, doc)
+            if by_id is not None and by_id.get("identity_key") != key:
+                col.update_one(
+                    {"identity_key": by_id["identity_key"]},
+                    {"$set": {"identity_key": key}},
+                )
+                existing = col.find_one({"identity_key": key})
+
         if existing:
             op = _build_update(existing, doc)
             op["$set"]["identity_key"] = key
             col.update_one({"identity_key": key}, op)
+            _merge_duplicate_row_ids(col, existing)
         else:
             col.insert_one(doc)
         changed += 1

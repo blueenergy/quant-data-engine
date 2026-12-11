@@ -26,8 +26,30 @@ class _FakeCol:
             self.store[doc["identity_key"]] = dict(doc)
 
     def find_one(self, query):
-        key = query.get("identity_key")
-        return self.store.get(key)
+        if isinstance(query.get("identity_key"), str):
+            return self.store.get(query["identity_key"])
+        rows = self.find(query)
+        return rows[0] if rows else None
+
+    def find(self, query):
+        return [doc for doc in self.store.values() if self._match(doc, query)]
+
+    @staticmethod
+    def _match(doc: Dict[str, Any], query: Dict[str, Any]) -> bool:
+        for field, cond in query.items():
+            if field.startswith("source_row_ids."):
+                source = field.split(".", 1)[1]
+                ids = [str(x) for x in (doc.get("source_row_ids") or {}).get(source, [])]
+                if str(cond) not in ids:
+                    return False
+                continue
+            value = doc.get(field)
+            if isinstance(cond, dict) and "$ne" in cond:
+                if value == cond["$ne"]:
+                    return False
+            elif value != cond:
+                return False
+        return True
 
     def insert_one(self, doc):
         self.store[doc["identity_key"]] = dict(doc)
@@ -239,3 +261,30 @@ def test_merge_documents_promotes_higher_importance_row_to_primary():
     assert doc["title"] == "高重要性"
     assert doc["importance"] == 4
     assert doc["variants"][0]["title"] == "低重要性"
+
+
+def test_upsert_folds_stray_duplicate_sharing_the_same_row_id():
+    """Upstream retitled row 16058; the old title-derived row must be folded in."""
+    now = datetime.now(timezone.utc)
+    stray = {
+        "_id": "old",
+        "identity_key": "c2f517cfb35eeb9946b3d0d276d69ac43a909f7b",
+        "title": "习近平将赴美国出席二十国集团领导人峰会",
+        "event_time": now + timedelta(days=1),
+        "status": "scheduled",
+        "importance": 4,
+        "sources": [{"name": "wallstreetcn"}],
+        "metrics": {},
+        "source_row_ids": {"wallstreetcn": ["16058"]},
+        "related_news": [{"title": "旧关联"}],
+    }
+    col = _FakeCol([stray])
+    incoming = _raw_doc(identity_key="v2:wallstreetcn:16058",
+                        title="中方将赴美国出席二十国集团领导人峰会",
+                        legacy_identity_key="different-legacy-hash",
+                        source_row_ids={"wallstreetcn": ["16058"]})
+    upsert_events(col, [incoming])
+    assert len(col.store) == 1
+    merged = col.store["v2:wallstreetcn:16058"]
+    assert merged["title"] == "中方将赴美国出席二十国集团领导人峰会"
+    assert merged["related_news"] == [{"title": "旧关联"}]
