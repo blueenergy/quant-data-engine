@@ -14,12 +14,14 @@ dependencies = [
     "tushare>=1.4.0",                   # Chinese stock data
     "python-dotenv>=1.0.0",             # Environment configuration
     "PyYAML>=6.0.0",                    # YAML catalog parsing for dispatcher
-    "jieba>=0.42.1",                    # Chinese tokenization for related-news entities
     "pytdx>=1.72",                      # TDX data acquisition
     "boto3",                            # S3-compatible object storage uploads
 ]
 
 [project.optional-dependencies]
+entity = [
+    "jieba>=0.42.1",                    # Chinese tokenization for related-news entities
+]
 bridge = [
     "pyzmq>=25.0.0",
 ]

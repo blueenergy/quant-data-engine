@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from quant_data_engine.market_events import text_entities as te
 from quant_data_engine.market_events.text_entities import (
     event_entities,
     extract_entities,
@@ -12,6 +13,14 @@ from quant_data_engine.market_events.text_entities import (
 
 def _canonicals(text: str) -> set[str]:
     return {hit.canonical for hit in extract_entities(text)}
+
+
+def test_extract_works_without_jieba(monkeypatch):
+    """The dictionary path must work when jieba is not installed."""
+    monkeypatch.setattr(te, "jieba", None)
+    monkeypatch.setattr(te, "pseg", None)
+    entities = {hit.canonical for hit in te.extract_entities("IEDM 2026 台积电 A14")}
+    assert {"IEDM", "TSMC", "A14"} <= entities
 
 
 def test_normalize_text_handles_units_and_case():

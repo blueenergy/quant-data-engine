@@ -60,6 +60,11 @@ COPY requirements.txt .
 RUN pip config set global.index-url https://pypi.tuna.tsinghua.edu.cn/simple && \
     pip install --no-cache-dir -r requirements.txt
 
+# 3b. Related-news entity tokenizer, intentionally a separate layer.
+# jieba ships a large dictionary; keeping it out of the requirements layer
+# means future code/dependency changes do not rebuild the ~156MB pip layer.
+RUN pip install --no-cache-dir "jieba>=0.42.1"
+
 # 4. Copy Code
 COPY . .
 
