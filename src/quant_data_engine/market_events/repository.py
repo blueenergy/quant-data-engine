@@ -69,6 +69,8 @@ def _build_update(
         "ref_period": doc.get("ref_period"),
         "importance": doc.get("importance"),
         "status": doc.get("status"),
+        "is_placeholder": doc.get("is_placeholder"),
+        "time_is_default": doc.get("time_is_default"),
         "metrics": _merge_metrics(existing.get("metrics"), doc.get("metrics")),
         "sources": _merge_sources(existing.get("sources"), doc.get("sources")),
         "source_row_ids": merge_source_row_ids(

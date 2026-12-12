@@ -12,6 +12,8 @@ notice a phantom ★4 event:
 - duplicate_title_groups  two live rows for the same date/region/title
 - outcome_untouched    happened events whose outcome_news was never evaluated
 - orphan_pending       rows the sweep has counted but not yet retired
+- placeholder_rows     rows whose date is still a forecast ("（预计12月上旬召开）")
+- synthetic_time_rows  rows carrying the source's default clock time (12:02/00:00)
 """
 
 from __future__ import annotations
@@ -148,6 +150,8 @@ def build_health_counters(
     orphan_pending = [
         e for e in events if int(e.get("orphan_absent_cycles") or 0) > 0
     ]
+    placeholder_rows = [e for e in live if e.get("is_placeholder")]
+    synthetic_time_rows = [e for e in live if e.get("time_is_default")]
 
     counters = {
         "scheduled_but_past": len(scheduled_past),
@@ -155,6 +159,8 @@ def build_health_counters(
         "duplicate_title_groups": len(duplicate_groups),
         "outcome_untouched": len(untouched),
         "orphan_pending": len(orphan_pending),
+        "placeholder_rows": len(placeholder_rows),
+        "synthetic_time_rows": len(synthetic_time_rows),
     }
 
     return {
@@ -171,5 +177,7 @@ def build_health_counters(
                 {"date": k[0], "region": k[1], "title": k[2][:40], "count": v}
                 for k, v in list(duplicate_groups.items())[:sample_limit]
             ],
+            "placeholder_rows": [_sample(e) for e in placeholder_rows[:sample_limit]],
+            "synthetic_time_rows": [_sample(e) for e in synthetic_time_rows[:sample_limit]],
         },
     }

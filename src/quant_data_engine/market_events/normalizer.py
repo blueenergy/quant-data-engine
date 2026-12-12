@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import re
 from copy import deepcopy
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
+from zoneinfo import ZoneInfo
 
 from quant_data_engine.market_events.filters import MarketEventsFilterConfig
 from quant_data_engine.market_events.identity import (
@@ -55,6 +57,29 @@ def maybe_boost_us_earnings(title: str, importance: int, cfg: MarketEventsFilter
         if sym in upper:
             return max(importance, 4)
     return importance
+
+
+# A calendar row whose date is still a guess. Only a parenthetical forecast
+# counts: 「中共中央政治局会议（预计12月上旬召开）」 is a placeholder, while
+# 「英伟达财务团队预计将于周三提交季度财报文件」 states a fact and is not.
+_PLACEHOLDER_RE = re.compile(r"[（(]\s*(?:预计|拟于|拟定|拟于|暂定|待定|初步|预计于)[^）)]*[）)]")
+# Wall Street CN stamps events without a real time of day at 12:02 and Baidu
+# uses 00:00; those are synthetic, not "the event happens at 12:02".
+_SYNTHETIC_TIMES = {"00:00", "12:02"}
+
+
+def is_placeholder_title(title: str) -> bool:
+    return bool(_PLACEHOLDER_RE.search(title or ""))
+
+
+def has_synthetic_time(event_time: datetime) -> bool:
+    """True when the stored time is the source's default, not a real clock time."""
+    if event_time is None:
+        return False
+    if event_time.tzinfo is None:
+        event_time = event_time.replace(tzinfo=timezone.utc)
+    local = event_time.astimezone(ZoneInfo("Asia/Shanghai"))
+    return local.strftime("%H:%M") in _SYNTHETIC_TIMES
 
 
 def build_document(raw: Dict[str, Any], cfg: MarketEventsFilterConfig) -> Optional[Dict[str, Any]]:
@@ -139,6 +164,8 @@ def build_document(raw: Dict[str, Any], cfg: MarketEventsFilterConfig) -> Option
         "status": str(raw.get("status") or "scheduled"),
         "metrics": metrics,
         "source_row_ids": source_row_ids,
+        "is_placeholder": is_placeholder_title(title),
+        "time_is_default": has_synthetic_time(event_time),
         "impact_tags": list(raw.get("impact_tags") or []),
         "llm_brief": None,
         "related_news": [],
