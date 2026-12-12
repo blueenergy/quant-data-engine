@@ -19,6 +19,7 @@ from quant_data_engine.market_events.adapters import (
 )
 from quant_data_engine.market_events.adapters.macro import date_range_yyyymmdd
 from quant_data_engine.market_events.filters import MarketEventsFilterConfig
+from quant_data_engine.market_events.health import build_health_counters
 from quant_data_engine.market_events.normalizer import apply_status_rules, build_document, merge_documents
 from quant_data_engine.market_events.repository import (
     cleanup_old_events,
@@ -117,9 +118,17 @@ def run_sync_cycle(
         lookback_hours=max(72, cfg.retention_days * 24),
     )
 
+    health: Dict[str, Any] = {}
+    try:
+        health = build_health_counters(
+            client[db_name], window_days=cfg.retention_days, now=now
+        )
+    except Exception as exc:
+        logger.warning("[MarketEventsSync] health counters failed: %s", exc)
+
     logger.info(
         "[MarketEventsSync] raw=%s merged=%s upserted=%s status_flipped=%s "
-        "deleted_old=%s related_updated=%s lookback=%sd orphan_sweep=%s",
+        "deleted_old=%s related_updated=%s lookback=%sd orphan_sweep=%s health=%s",
         len(raw_events),
         len(merged),
         upserted,
@@ -128,6 +137,10 @@ def run_sync_cycle(
         related_updated,
         lookback,
         sweep_stats,
+        {k: v for k, v in (health or {}).items() if k in (
+            "scheduled_but_past", "unreachable_keys", "duplicate_title_groups",
+            "outcome_untouched", "orphan_pending", "ok",
+        )},
     )
     return {
         "raw_count": len(raw_events),
@@ -138,4 +151,5 @@ def run_sync_cycle(
         "related_updated": related_updated,
         "lookback_days": lookback,
         "orphan_sweep": sweep_stats,
+        "health": health,
     }

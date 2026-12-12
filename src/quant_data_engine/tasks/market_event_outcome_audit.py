@@ -11,6 +11,7 @@ from typing import Any, Dict, List, Optional
 from pymongo import MongoClient
 
 from quant_data_engine import get_settings
+from quant_data_engine.market_events.health import build_health_counters
 
 
 def _iso(value: Any) -> Optional[str]:
@@ -47,6 +48,7 @@ def build_audit_report(
     *,
     days: int = 1,
     event_window_days: int = 3,
+    health_window_days: int = 14,
     sample_limit: int = 5,
     now: Optional[datetime] = None,
 ) -> Dict[str, Any]:
@@ -124,6 +126,9 @@ def build_audit_report(
             "no_match_samples": no_match_samples,
             "matched_samples": matched_samples,
         },
+        "health": build_health_counters(
+            db, window_days=health_window_days, now=now, sample_limit=sample_limit
+        ),
     }
 
 

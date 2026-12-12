@@ -288,3 +288,37 @@ def test_upsert_folds_stray_duplicate_sharing_the_same_row_id():
     merged = col.store["v2:wallstreetcn:16058"]
     assert merged["title"] == "中方将赴美国出席二十国集团领导人峰会"
     assert merged["related_news"] == [{"title": "旧关联"}]
+
+
+def test_legacy_multi_id_collapse_is_not_adopted():
+    """A row carrying several upstream ids stands for several events.
+
+    The one-year and five-year LPR were once collapsed onto one document
+    (source_row_ids = [1600163, 1600162]). A later sync for the five-year row
+    must not adopt that document and re-collapse them.
+    """
+    now = datetime.now(timezone.utc)
+    collapsed = {
+        "_id": "collapsed",
+        "identity_key": "v2:wallstreetcn:1600162",
+        "title": "12月一年期贷款市场报价利率(LPR)",
+        "event_time": now + timedelta(days=9),
+        "status": "scheduled",
+        "importance": 3,
+        "sources": [{"name": "wallstreetcn"}],
+        "metrics": {},
+        "source_row_ids": {"wallstreetcn": ["1600163", "1600162"]},
+    }
+    col = _FakeCol([collapsed])
+    five_year = _raw_doc(
+        identity_key="v2:wallstreetcn:1600163",
+        title="12月五年期贷款市场报价利率(LPR)",
+        legacy_identity_key="five-year-legacy",
+        source_row_ids={"wallstreetcn": ["1600163"]},
+    )
+    upsert_events(col, [five_year])
+    # The collapsed row is left alone; the five-year row is inserted separately.
+    assert col.store["v2:wallstreetcn:1600162"]["source_row_ids"] == {
+        "wallstreetcn": ["1600163", "1600162"]
+    }
+    assert col.store["v2:wallstreetcn:1600163"]["title"] == "12月五年期贷款市场报价利率(LPR)"

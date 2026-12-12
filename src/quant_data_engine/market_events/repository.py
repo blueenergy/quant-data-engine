@@ -126,12 +126,21 @@ def _merge_legacy_into(col: Collection, target: Dict[str, Any], legacy: Dict[str
 
 
 def _find_by_row_id(col: Collection, doc: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    """Find any document already holding one of this row's upstream ids."""
+    """Find a document that holds exactly this upstream id.
+
+    A document carrying several ids is a legacy collapse of several upstream
+    rows (the one-year and five-year LPR once shared a key). Adopting it for a
+    single incoming row would re-collapse them, so such documents are skipped.
+    """
     for source, ids in (doc.get("source_row_ids") or {}).items():
         for row_id in ids:
             found = col.find_one({f"source_row_ids.{source}": str(row_id)})
-            if found is not None:
-                return found
+            if found is None:
+                continue
+            found_ids = [str(x) for x in (found.get("source_row_ids") or {}).get(source, [])]
+            if len(found_ids) > 1:
+                continue
+            return found
     return None
 
 
@@ -157,6 +166,11 @@ def _merge_duplicate_row_ids(col: Collection, target: Dict[str, Any]) -> int:
                 )
             )
             for stray in strays:
+                # Never absorb a legacy multi-id collapse: it stands for other
+                # upstream events as well (see _find_by_row_id).
+                stray_ids = [str(x) for x in (stray.get("source_row_ids") or {}).get(source, [])]
+                if len(stray_ids) > 1:
+                    continue
                 _merge_legacy_into(col, target, stray)
                 merged += 1
     return merged
