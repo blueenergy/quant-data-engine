@@ -511,3 +511,42 @@ def test_attach_related_news_entity_enforce_writes_related_news():
     n = attach_related_news(col, international_news_doc=intl, entity_mode="enforce")
     assert n == 1
     assert [item["title"] for item in col.docs[0]["related_news"]] == ["台积电A14工艺细节首次公开"]
+
+
+def test_shadow_mode_does_not_change_the_live_outcome(monkeypatch):
+    """Shadow shows what the entity matcher would attach, without applying it.
+
+    Regression: the outcome matcher used the entity path for every mode but
+    "off", so "shadow" silently became "enforce" and rewrote the calendar.
+    """
+    import quant_data_engine.market_events.related_news as rn
+
+    event = {
+        "identity_key": "k1",
+        "title": "12月8日–9日：美联储FOMC议息会议",
+        "event_time": datetime.now(timezone.utc) - timedelta(hours=3),
+        "importance": 4,
+        "status": "happened",
+        "metrics": {},
+        "outcome_news": [],
+    }
+    keyword_news = [{"title": "完全无关的标题", "summary": "", "published_at": datetime.now(timezone.utc)}]
+    entity_news = [{"title": "美联储可能会在12月9日加息", "summary": "", "published_at": datetime.now(timezone.utc)}]
+
+    monkeypatch.setattr(rn, "_rank_news", lambda pool, kw, limit: list(keyword_news))
+    monkeypatch.setattr(rn, "rank_news_by_entities", lambda pool, event, limit: list(entity_news))
+
+    assert rn._match_outcome([], event, 5, mode="shadow") == keyword_news
+    assert rn._match_outcome([], event, 5, mode="off") == keyword_news
+    assert rn._match_outcome([], event, 5, mode="enforce") == entity_news
+
+
+def test_enforce_falls_back_to_keywords_when_no_entity_matches(monkeypatch):
+    import quant_data_engine.market_events.related_news as rn
+
+    event = {"identity_key": "k2", "title": "某事件", "metrics": {}}
+    keyword_news = [{"title": "规则匹配到的新闻", "summary": "", "published_at": datetime.now(timezone.utc)}]
+    monkeypatch.setattr(rn, "_rank_news", lambda pool, kw, limit: list(keyword_news))
+    monkeypatch.setattr(rn, "rank_news_by_entities", lambda pool, event, limit: None)
+
+    assert rn._match_outcome([], event, 5, mode="enforce") == keyword_news

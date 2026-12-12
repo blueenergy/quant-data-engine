@@ -200,6 +200,33 @@ def _news_item(
     }
 
 
+def _match_outcome(
+    pool: List[Dict[str, Any]],
+    event: Dict[str, Any],
+    limit: int,
+    *,
+    mode: str = "off",
+) -> List[Dict[str, Any]]:
+    """Pick the news that covers one happened event.
+
+    Entity matching first (it understands that 「12月8日–9日：美联储FOMC议息
+    会议」 and 「The Fed is likely to raise rates on Dec. 9」 are the same
+    event), falling back to the keyword matcher when the event carries no
+    entity the dictionary knows. Both the write and the revalidation go
+    through here, so a result cannot be written by one matcher and dropped by
+    the other.
+
+    Only "enforce" uses the entity matcher: in "shadow" the calendar must
+    keep showing the keyword result, and in "off" there is no entity matcher
+    at all.
+    """
+    if mode == "enforce":
+        entity_related = rank_news_by_entities(pool, event, limit)
+        if entity_related:
+            return entity_related
+    return _rank_news(pool, _event_keywords(event), limit)
+
+
 def _build_news_pool(
     *,
     international_news_doc: Optional[Dict[str, Any]],
@@ -455,7 +482,7 @@ def attach_related_news(
     for event in past:
         existing_outcome = event.get("outcome_news") or []
         if news_store_col is None:
-            fresh_outcome = _rank_news(pool, _event_keywords(event), limit_per_event)
+            candidates = pool
         else:
             event_time = to_utc(event["event_time"])
             window_start = event_time - timedelta(minutes=15)
@@ -465,7 +492,7 @@ def attach_related_news(
                 for item in store_items
                 if window_start <= to_utc(item["published_at"]) <= window_end
             ]
-            fresh_outcome = _rank_news(candidates, _event_keywords(event), limit_per_event)
+        fresh_outcome = _match_outcome(candidates, event, limit_per_event, mode=mode)
         attempt_count = int(event.get("outcome_attempt_count") or 0) + 1
 
         if fresh_outcome:
@@ -476,8 +503,10 @@ def attach_related_news(
             # Preserve old results only if they still pass the current
             # matching rules. This prevents legacy false positives such as
             # "亿美元" matching an unrelated headline from surviving forever.
-            validated_existing = _rank_news(
-                existing_outcome, _event_keywords(event), limit_per_event
+            # The same matcher that produced them must validate them, or
+            # entity-matched results would be dropped on the next cycle.
+            validated_existing = _match_outcome(
+                existing_outcome, event, limit_per_event, mode=mode
             )
             if validated_existing:
                 outcome = validated_existing
@@ -499,6 +528,24 @@ def attach_related_news(
             outcome = []
             match_status = "no_match"
             matched_at = None
+
+        if mode == "shadow":
+            # Shadow shows what the entity matcher would attach, without
+            # changing what the calendar shows.
+            entity_outcome = _match_outcome(
+                candidates, event, limit_per_event, mode="enforce"
+            )
+            if entity_outcome != (event.get("outcome_news_shadow") or []):
+                col.update_one(
+                    {"identity_key": event["identity_key"]},
+                    {
+                        "$set": {
+                            "outcome_news_shadow": entity_outcome,
+                            "outcome_news_shadow_at": now,
+                        }
+                    },
+                )
+                shadow_updated += 1
 
         set_doc = {
             "outcome_news": outcome,
