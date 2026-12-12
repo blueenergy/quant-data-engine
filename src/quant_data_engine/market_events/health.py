@@ -28,6 +28,10 @@ from quant_data_engine.market_events.identity import (
     event_date_utc8,
     normalize_title,
 )
+from quant_data_engine.market_events.normalizer import (
+    has_synthetic_time,
+    is_placeholder_title,
+)
 
 _SH_TZ = ZoneInfo("Asia/Shanghai")
 _MAX_EVENTS = 5000
@@ -150,8 +154,17 @@ def build_health_counters(
     orphan_pending = [
         e for e in events if int(e.get("orphan_absent_cycles") or 0) > 0
     ]
-    placeholder_rows = [e for e in live if e.get("is_placeholder")]
-    synthetic_time_rows = [e for e in live if e.get("time_is_default")]
+    # Computed from the stored title/time rather than the persisted flags:
+    # the flags only exist on rows a sync has touched, and most of the
+    # calendar predates them.
+    placeholder_rows = [
+        e for e in live if e.get("is_placeholder") or is_placeholder_title(str(e.get("title") or ""))
+    ]
+    synthetic_time_rows = [
+        e
+        for e in live
+        if e.get("time_is_default") or has_synthetic_time(_utc(e.get("event_time")))
+    ]
 
     counters = {
         "scheduled_but_past": len(scheduled_past),

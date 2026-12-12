@@ -139,7 +139,8 @@ def run_sync_cycle(
         sweep_stats,
         {k: v for k, v in (health or {}).items() if k in (
             "scheduled_but_past", "unreachable_keys", "duplicate_title_groups",
-            "outcome_untouched", "orphan_pending", "ok",
+            "outcome_untouched", "orphan_pending", "placeholder_rows",
+            "synthetic_time_rows", "ok",
         )},
     )
     return {
