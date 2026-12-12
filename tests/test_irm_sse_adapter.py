@@ -47,6 +47,10 @@ _ITEM = """
 </div>
 """
 
+# Fixed old answer time for the cursor test; the production fixture uses a
+# relative time ("42分钟前") which would drift as the test clock advances.
+_OLD_ITEM = _ITEM.replace("<span>42分钟前</span>", "<span>2025年1月1日 10:00</span>")
+
 
 def test_parse_feed_extracts_question_answer_and_times():
     now = datetime(2026, 12, 11, 15, 0, tzinfo=BJ_TZ)
@@ -98,13 +102,13 @@ class _Session:
 def test_fetch_stops_after_older_page():
     session = _Session(
         [
-            _Resp(_ITEM),
-            _Resp(_ITEM.replace("item-1810777", "item-1810776")),
+            _Resp(_OLD_ITEM),
+            _Resp(_OLD_ITEM.replace("item-1810777", "item-1810776")),
         ]
     )
     cursor = datetime(2026, 12, 12, tzinfo=BJ_TZ)
     docs = irm_sse.fetch_recent_qa(session=session, max_pages=3, stop_before=cursor)
-    # Both pages are after 2026-12-12? a_time is 2026-12-11 14:18, so page 1 is
-    # already older and the walk stops after one page.
+    # The fixed answer time (2025-01-01) is older than the cursor, so page 1
+    # already ends the walk; this must not depend on the wall clock.
     assert len(docs) == 1
     assert len(session.calls) == 1
