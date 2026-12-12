@@ -322,3 +322,41 @@ def test_legacy_multi_id_collapse_is_not_adopted():
         "wallstreetcn": ["1600163", "1600162"]
     }
     assert col.store["v2:wallstreetcn:1600163"]["title"] == "12月五年期贷款市场报价利率(LPR)"
+
+
+def test_multi_id_target_is_not_used_to_hunt_strays():
+    """The legacy LPR collapse must not swallow the rebuilt five-year row.
+
+    It carries ids [1600163, 1600162]; looking up 1600163 as a stray would fold
+    the freshly inserted five-year row back into it.
+    """
+    now = datetime.now(timezone.utc)
+    collapsed = {
+        "_id": "collapsed",
+        "identity_key": "v2:wallstreetcn:1600162",
+        "title": "12月一年期贷款市场报价利率(LPR)",
+        "event_time": now + timedelta(days=9),
+        "status": "scheduled",
+        "importance": 3,
+        "sources": [{"name": "wallstreetcn"}],
+        "metrics": {},
+        "source_row_ids": {"wallstreetcn": ["1600163", "1600162"]},
+    }
+    five_year = _raw_doc(
+        identity_key="v2:wallstreetcn:1600163",
+        title="12月五年期贷款市场报价利率(LPR)",
+        legacy_identity_key="five-year-legacy",
+        source_row_ids={"wallstreetcn": ["1600163"]},
+    )
+    col = _FakeCol([collapsed])
+    upsert_events(col, [five_year])
+    # Insert the five-year row first, then replay the year-one upsert (which
+    # would previously scan its extra id and merge the five-year row away).
+    upsert_events(col, [
+        _raw_doc(identity_key="v2:wallstreetcn:1600162",
+                 title="12月一年期贷款市场报价利率(LPR)",
+                 legacy_identity_key="year-one-legacy",
+                 source_row_ids={"wallstreetcn": ["1600162"]})
+    ])
+    assert "v2:wallstreetcn:1600163" in col.store
+    assert col.store["v2:wallstreetcn:1600163"]["title"] == "12月五年期贷款市场报价利率(LPR)"

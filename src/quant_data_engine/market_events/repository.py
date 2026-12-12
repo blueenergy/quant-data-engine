@@ -154,6 +154,13 @@ def _merge_duplicate_row_ids(col: Collection, target: Dict[str, Any]) -> int:
     """
     # Re-read so the id list reflects this cycle's $set.
     target = col.find_one({"identity_key": target["identity_key"]}) or target
+    # A target holding several ids is a legacy collapse (one-year + five-year
+    # LPR). Its extra ids belong to other events, so using them to hunt strays
+    # would swallow those events' rows. Leave the collapse for a human/health
+    # counter to surface instead of making it worse.
+    for ids in (target.get("source_row_ids") or {}).values():
+        if len([str(x) for x in (ids or [])]) > 1:
+            return 0
     merged = 0
     for source, ids in (target.get("source_row_ids") or {}).items():
         for row_id in ids:
