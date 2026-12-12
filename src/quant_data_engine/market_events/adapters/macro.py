@@ -88,9 +88,14 @@ def _row_to_raw(row: pd.Series, *, source_name: str) -> Dict[str, Any]:
 
 
 def _yyyymmdd_to_day_bounds(date: str) -> tuple[int, int]:
-    start = datetime.strptime(date, "%Y%m%d")
+    """Epoch bounds for one China calendar day.
+
+    The window is anchored to Asia/Shanghai explicitly: a naive timestamp()
+    resolves against the host timezone, so the same request covered different
+    hours depending on where the container ran.
+    """
+    start = datetime.strptime(date, "%Y%m%d").replace(tzinfo=ZoneInfo("Asia/Shanghai"))
     end = start + timedelta(days=1)
-    # Wall Street CN API expects local (naive) epoch seconds matching China wall clock.
     return int(start.timestamp()), int(end.timestamp())
 
 

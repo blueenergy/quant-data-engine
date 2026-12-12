@@ -5,9 +5,10 @@ from __future__ import annotations
 import hashlib
 import re
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
+from zoneinfo import ZoneInfo
 
 import yaml
 
@@ -71,9 +72,23 @@ def _refine_macro_code(base: str, title: str, title_lower: str) -> str:
 
 
 def extract_ref_period(title: str, event_time: datetime) -> Optional[str]:
-    """Best-effort reference period from Chinese/English macro titles."""
+    """Best-effort reference period from Chinese/English macro titles.
+
+    The year comes from the Asia/Shanghai calendar, not the UTC one: an event
+    in the first hours of 1 January belongs to that year for every reader of
+    the calendar.
+
+    Known limit: a title whose month is later than the event's month usually
+    refers to the previous year (December data is released in January), but the
+    same shape also occurs for announcements about a future meeting
+    ("12月议息会议前，静默期已开始", published in November). Telling the two
+    apart needs semantics this parser does not have, so the month is taken at
+    face value.
+    """
     t = title or ""
-    year = event_time.year
+    if event_time.tzinfo is None:
+        event_time = event_time.replace(tzinfo=timezone.utc)
+    year = event_time.astimezone(ZoneInfo("Asia/Shanghai")).year
     m = re.search(r"(20\d{2})年?(\d{1,2})月", t)
     if m:
         return f"{m.group(1)}-{int(m.group(2)):02d}"
@@ -194,8 +209,20 @@ def build_legacy_identity_key(
 
 
 def normalize_region(name: str) -> str:
+    """Map a source's region label to ISO-2.
+
+    Upstream feeds use both ISO codes and Chinese country names; leaving the
+    Chinese ones in place made the region filter useless for those rows and
+    gave the same event two identities when two feeds worded it differently.
+    """
     mapping = {
         "中国": "CN",
+        "中国内地": "CN",
+        "中国香港": "HK",
+        "香港": "HK",
+        "中国台湾": "TW",
+        "台湾": "TW",
+        "澳门": "MO",
         "美国": "US",
         "欧元区": "EU",
         "欧洲": "EU",
@@ -203,6 +230,50 @@ def normalize_region(name: str) -> str:
         "英国": "UK",
         "韩国": "KR",
         "澳大利亚": "AU",
+        "新西兰": "NZ",
+        "加拿大": "CA",
+        "瑞士": "CH",
+        "法国": "FR",
+        "德国": "DE",
+        "意大利": "IT",
+        "西班牙": "ES",
+        "荷兰": "NL",
+        "瑞典": "SE",
+        "挪威": "NO",
+        "丹麦": "DK",
+        "芬兰": "FI",
+        "爱尔兰": "IE",
+        "奥地利": "AT",
+        "比利时": "BE",
+        "波兰": "PL",
+        "葡萄牙": "PT",
+        "希腊": "GR",
+        "土耳其": "TR",
+        "巴西": "BR",
+        "墨西哥": "MX",
+        "俄罗斯": "RU",
+        "印度": "IN",
+        "印度尼西亚": "ID",
+        "泰国": "TH",
+        "越南": "VN",
+        "马来西亚": "MY",
+        "新加坡": "SG",
+        "菲律宾": "PH",
+        "沙特阿拉伯": "SA",
+        "沙特": "SA",
+        "阿联酋": "AE",
+        "以色列": "IL",
+        "南非": "ZA",
+        "埃及": "EG",
+        "尼日利亚": "NG",
+        "阿根廷": "AR",
+        "智利": "CL",
+        "哥伦比亚": "CO",
+        "秘鲁": "PE",
+        "哈萨克斯坦": "KZ",
+        "乌克兰": "UA",
+        "OPEC": "OPEC",
+        "OPEC+": "OPEC",
     }
     n = (name or "").strip()
     if n in mapping:

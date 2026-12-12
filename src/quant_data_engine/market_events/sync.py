@@ -24,6 +24,7 @@ from quant_data_engine.market_events.normalizer import apply_status_rules, build
 from quant_data_engine.market_events.repository import (
     cleanup_old_events,
     get_collection,
+    get_tombstone_collection,
     mark_past_events_happened,
     sweep_orphan_events,
     upsert_events,
@@ -91,7 +92,12 @@ def run_sync_cycle(
             now=now,
         )
 
-    deleted = cleanup_old_events(col, cfg.retention_days, now)
+    deleted = cleanup_old_events(
+        col,
+        cfg.retention_days,
+        now,
+        tombstone_col=get_tombstone_collection(client, db_name),
+    )
 
     intl_doc = None
     try:

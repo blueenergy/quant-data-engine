@@ -14,6 +14,7 @@ from quant_data_engine.market_events.normalizer import merge_source_row_ids
 logger = logging.getLogger(__name__)
 
 COLLECTION_NAME = "market_events"
+TOMBSTONE_COLLECTION_NAME = "market_events_tombstones"
 
 # Statuses that a later sync cycle must not silently roll back to "scheduled".
 # "cancelled" also covers rows retired by the orphan sweep.
@@ -29,6 +30,14 @@ def get_collection(client: MongoClient, db_name: str) -> Collection:
     col.create_index([("event_time", ASCENDING)])
     col.create_index([("importance", ASCENDING), ("event_time", ASCENDING)])
     col.create_index([("symbol", ASCENDING), ("event_time", ASCENDING)])
+    return col
+
+
+def get_tombstone_collection(client: MongoClient, db_name: str) -> Collection:
+    """Where retired events are kept for later explanation."""
+    col = client[db_name][TOMBSTONE_COLLECTION_NAME]
+    col.create_index([("identity_key", ASCENDING)], unique=True)
+    col.create_index([("tombstoned_at", ASCENDING)])
     return col
 
 
@@ -237,9 +246,32 @@ def mark_past_events_happened(col: Collection, now: Optional[datetime] = None) -
     return int(result.modified_count or 0)
 
 
-def cleanup_old_events(col: Collection, retention_days: int, now: Optional[datetime] = None) -> int:
+def cleanup_old_events(
+    col: Collection,
+    retention_days: int,
+    now: Optional[datetime] = None,
+    tombstone_col: Optional[Collection] = None,
+) -> int:
+    """Retire events past the retention window.
+
+    A hard delete left no trace: an event that a strategy referenced could not
+    be explained afterwards ("this row was there yesterday"). Copy the row into
+    a tombstone collection first, then drop it from the live collection.
+    """
     now = now or datetime.now(timezone.utc)
     cutoff = now - timedelta(days=retention_days)
+    stale = list(col.find({"event_time": {"$lt": cutoff}}))
+    if not stale:
+        return 0
+    if tombstone_col is not None:
+        for doc in stale:
+            record = dict(doc)
+            record["tombstoned_at"] = now
+            record["tombstone_reason"] = f"retention>{retention_days}d"
+            record.pop("_id", None)
+            tombstone_col.update_one(
+                {"identity_key": doc.get("identity_key")}, {"$set": record}, upsert=True
+            )
     result = col.delete_many({"event_time": {"$lt": cutoff}})
     return int(result.deleted_count or 0)
 
