@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import re
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
@@ -17,8 +18,17 @@ from quant_data_engine.market_events.news_store import (
     upsert_news_articles,
 )
 from quant_data_engine.market_events.repository import TERMINAL_STATUSES
+from quant_data_engine.market_events.text_entities import rank_news_by_entities
 
 logger = logging.getLogger(__name__)
+
+ENTITY_MODE_ENV = "RELATED_NEWS_ENTITY_MODE"
+_ENTITY_MODES = {"off", "shadow", "enforce"}
+
+
+def _resolve_entity_mode(explicit: Optional[str] = None) -> str:
+    mode = (explicit or os.getenv(ENTITY_MODE_ENV, "off")).strip().lower()
+    return mode if mode in _ENTITY_MODES else "off"
 
 _REGION_PREFIXES = (
     "美国",
@@ -340,13 +350,19 @@ def attach_related_news(
     lookback_hours: int = 72,
     limit_per_event: int = 5,
     post_window_hours: int = 48,
+    entity_mode: Optional[str] = None,
 ) -> int:
     """
     Populate:
     - related_news for upcoming scheduled events (pre-event context)
     - outcome_news for recently happened events (post-event coverage)
     Does not overwrite the other field.
+
+    ``entity_mode``: off (default) | shadow | enforce.  Shadow computes the
+    entity-based list into ``related_news_shadow`` without changing
+    ``related_news``; enforce writes the entity-based list.
     """
+    mode = _resolve_entity_mode(entity_mode)
     now = datetime.now(timezone.utc)
     future_horizon = now + timedelta(hours=horizon_hours)
     past_cutoff = now - timedelta(hours=lookback_hours)
@@ -360,6 +376,7 @@ def attach_related_news(
         upsert_news_articles(news_store_col, pool)
 
     updated = 0
+    shadow_updated = 0
 
     if pool:
         upcoming = col.find(
@@ -370,13 +387,55 @@ def attach_related_news(
             }
         )
         for event in upcoming:
-            related = _rank_news(pool, _event_keywords(event), limit_per_event)
+            keyword_related = _rank_news(pool, _event_keywords(event), limit_per_event)
+            if mode == "off":
+                entity_related = keyword_related
+            else:
+                entity_related = rank_news_by_entities(pool, event, limit_per_event)
+                if entity_related is None:
+                    # No entity signal: keep the keyword matcher's result.
+                    entity_related = keyword_related
+            related = entity_related if mode == "enforce" else keyword_related
+
             if related != (event.get("related_news") or []):
                 col.update_one(
                     {"identity_key": event["identity_key"]},
                     {"$set": {"related_news": related}},
                 )
                 updated += 1
+
+            if mode == "shadow":
+                current_shadow = event.get("related_news_shadow") or []
+                if entity_related != current_shadow:
+                    col.update_one(
+                        {"identity_key": event["identity_key"]},
+                        {
+                            "$set": {
+                                "related_news_shadow": entity_related,
+                                "related_news_shadow_at": now,
+                            }
+                        },
+                    )
+                    shadow_updated += 1
+                if entity_related != keyword_related:
+                    logger.info(
+                        "[related-news-shadow] identity=%s old=%d new=%d added=%s removed=%s",
+                        event.get("identity_key"),
+                        len(keyword_related),
+                        len(entity_related),
+                        [str(x.get("title") or "")[:60] for x in entity_related if x not in keyword_related],
+                        [str(x.get("title") or "")[:60] for x in keyword_related if x not in entity_related],
+                    )
+            elif mode == "enforce" and (
+                "related_news_shadow" in event or "related_news_shadow_at" in event
+            ):
+                col.update_one(
+                    {"identity_key": event["identity_key"]},
+                    {"$unset": {"related_news_shadow": "", "related_news_shadow_at": ""}},
+                )
+
+    if mode != "off":
+        logger.info("related-news entity mode=%s shadow_updated=%d", mode, shadow_updated)
 
     # Post-event: keep pre-event related_news, add separate outcome_news.
     past = col.find(

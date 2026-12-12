@@ -444,3 +444,70 @@ def test_iedm_relevant_headline_still_matches():
     ]
     ranked = _rank_news(pool, keywords, limit=5)
     assert len(ranked) >= 1
+
+
+def test_attach_related_news_entity_shadow_keeps_related_news():
+    """Shadow writes related_news_shadow but leaves production related_news alone."""
+    event_time = datetime.now(timezone.utc) + timedelta(hours=2)
+    col = _FakeCol(
+        [
+            {
+                "identity_key": "iedm-shadow",
+                "title": "IEEE国际电子器件会议（IEDM 2026）举行，台积电或首次公开A14（1.4纳米）工艺",
+                "metric_code": None,
+                "event_time": event_time,
+                "importance": 3,
+                "status": "scheduled",
+                "related_news": [],
+            }
+        ]
+    )
+    intl = {
+        "categories": {
+            "科技": [
+                {
+                    "title": "台积电A14工艺细节首次公开",
+                    "summary": "台积电披露A14平台细节。",
+                    "url": "http://x",
+                    "published": "2026-12-12",
+                }
+            ]
+        }
+    }
+    n = attach_related_news(col, international_news_doc=intl, entity_mode="shadow")
+    doc = col.docs[0]
+    assert n == 0  # production related_news unchanged
+    assert doc["related_news"] == []
+    assert [item["title"] for item in doc["related_news_shadow"]] == ["台积电A14工艺细节首次公开"]
+
+
+def test_attach_related_news_entity_enforce_writes_related_news():
+    event_time = datetime.now(timezone.utc) + timedelta(hours=2)
+    col = _FakeCol(
+        [
+            {
+                "identity_key": "iedm-enforce",
+                "title": "IEEE国际电子器件会议（IEDM 2026）举行，台积电或首次公开A14（1.4纳米）工艺",
+                "metric_code": None,
+                "event_time": event_time,
+                "importance": 3,
+                "status": "scheduled",
+                "related_news": [],
+            }
+        ]
+    )
+    intl = {
+        "categories": {
+            "科技": [
+                {
+                    "title": "台积电A14工艺细节首次公开",
+                    "summary": "台积电披露A14平台细节。",
+                    "url": "http://x",
+                    "published": "2026-12-12",
+                }
+            ]
+        }
+    }
+    n = attach_related_news(col, international_news_doc=intl, entity_mode="enforce")
+    assert n == 1
+    assert [item["title"] for item in col.docs[0]["related_news"]] == ["台积电A14工艺细节首次公开"]

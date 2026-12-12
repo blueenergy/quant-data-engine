@@ -1,0 +1,155 @@
+# Entity dictionary for related-news matching.
+#
+# canonical = stable overlap key; aliases = surface forms; weight = 4 for
+# companies / technologies / events / metrics, 3 for broader themes.  Theme-only
+# overlap (weight 3) does not pass the v1 gate; it needs a 4-weight entity.
+entities:
+  - canonical: TSMC
+    type: company
+    weight: 4
+    aliases: ["台积电", "台湾积体电路制造", "TSMC", "TSM"]
+
+  - canonical: SAMSUNG
+    type: company
+    weight: 4
+    aliases: ["三星电子", "Samsung"]
+
+  - canonical: INTEL
+    type: company
+    weight: 4
+    aliases: ["英特尔", "Intel", "INTC"]
+
+  - canonical: NVIDIA
+    type: company
+    weight: 4
+    aliases: ["英伟达", "NVIDIA", "NVDA"]
+
+  - canonical: AMD
+    type: company
+    weight: 4
+    aliases: ["超威半导体", "AMD"]
+
+  - canonical: SKHYNIX
+    type: company
+    weight: 4
+    aliases: ["SK海力士", "海力士", "SK Hynix"]
+
+  - canonical: ASML
+    type: company
+    weight: 4
+    aliases: ["阿斯麦", "ASML"]
+
+  - canonical: SMIC
+    type: company
+    weight: 4
+    aliases: ["中芯国际", "SMIC"]
+
+  - canonical: HUAWEI
+    type: company
+    weight: 4
+    aliases: ["华为", "Huawei"]
+
+  - canonical: IEDM
+    type: event
+    weight: 4
+    aliases: ["IEDM", "IEEE国际电子器件会议"]
+
+  - canonical: A14
+    type: technology
+    weight: 4
+    aliases: ["A14", "1.4nm", "1.4纳米", "1.4 纳米"]
+
+  - canonical: N2
+    type: technology
+    weight: 4
+    aliases: ["N2", "2nm", "2纳米"]
+
+  - canonical: N3
+    type: technology
+    weight: 4
+    aliases: ["N3", "3nm", "3纳米"]
+
+  - canonical: SRAM
+    type: technology
+    weight: 4
+    aliases: ["SRAM", "静态随机存取存储器"]
+
+  - canonical: HBM
+    type: technology
+    weight: 4
+    aliases: ["HBM", "高带宽内存"]
+
+  - canonical: COWOS
+    type: technology
+    weight: 4
+    aliases: ["CoWoS", "晶圆上芯片", "CoWoS封装"]
+
+  - canonical: EMBODIED_AI
+    type: theme
+    weight: 3
+    aliases: ["具身智能", "embodied AI"]
+
+  - canonical: HUMANOID_ROBOT
+    type: theme
+    weight: 3
+    aliases: ["人形机器人", "humanoid robot"]
+
+  - canonical: DEEPSEEK
+    type: company
+    weight: 4
+    aliases: ["DeepSeek", "深度求索"]
+
+  - canonical: CPI
+    type: metric
+    weight: 4
+    aliases: ["CPI", "消费者物价", "居民消费价格"]
+
+  - canonical: PPI
+    type: metric
+    weight: 4
+    aliases: ["PPI", "生产者物价", "工业生产者出厂价格"]
+
+  - canonical: NFP
+    type: metric
+    weight: 4
+    aliases: ["非农", "nonfarm", "非农就业"]
+
+  - canonical: PMI
+    type: metric
+    weight: 4
+    aliases: ["PMI", "采购经理"]
+
+  - canonical: FOMC
+    type: metric
+    weight: 4
+    aliases: ["FOMC", "美联储", "议息", "联邦基金利率"]
+
+  - canonical: LPR
+    type: metric
+    weight: 4
+    aliases: ["LPR", "贷款市场报价利率"]
+
+  - canonical: MLF
+    type: metric
+    weight: 4
+    aliases: ["MLF", "中期借贷便利"]
+
+  - canonical: GDP
+    type: metric
+    weight: 4
+    aliases: ["GDP", "国内生产总值"]
+
+  - canonical: TSF
+    type: metric
+    weight: 4
+    aliases: ["社融", "社会融资"]
+
+  - canonical: US_GOVERNMENT_FUNDING
+    type: event
+    weight: 4
+    aliases: ["美国政府拨款", "政府拨款到期", "政府停摆"]
+
+  - canonical: CHINA_POLITBURO
+    type: event
+    weight: 4
+    aliases: ["中共中央政治局", "政治局会议"]
