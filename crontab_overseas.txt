@@ -11,9 +11,12 @@
 
 # --------------------------------------------------------------------------
 # US/Global market daily OHLCV sync (yfinance)
-# Runs after US market close: ~06:30 Beijing time (Mon–Fri)
+# Runs every day at ~06:30 Beijing time, after the US close.
+# Saturday's run captures Friday's US session (closes 05:00 Saturday Beijing
+# time); Sunday's run captures BTC/ETH weekend bars.  Running Mon-Fri only
+# leaves US K-lines at Thursday's bar for the whole weekend.
 # --------------------------------------------------------------------------
-30 6 * * 1-5 /app/daily_market_sync.sh global_market_daily
+30 6 * * * /app/daily_market_sync.sh global_market_daily
 
 # Tushare US universe + calendar (no proxy required; us_daily still unpaid)
 40 6 * * 1-5 /app/daily_market_sync.sh us_basic

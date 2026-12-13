@@ -2,8 +2,10 @@
 # ==================== 美股数据（每日，美东收盘后，北京时间凌晨）====================
 
 # 0a. 美股/全球日线 OHLCV 同步（yfinance，美东夏令 04:00 收盘，北京 06:30 已稳定落库）
+#     必须每天跑：周六 06:30 这次收周五美股（周五收盘 = 北京周六 05:00），
+#     周日这次收 BTC/ETH 周末日线。只在 1-5 跑会让周末 K 线停在前一个周四。
 #     如设置 SECONDARY_MONGO_URI 环境变量，daily_market_sync.sh 会自动双写到 secondary DB
-30 6 * * 1-5 /app/daily_market_sync.sh global_market_daily
+30 6 * * * /app/daily_market_sync.sh global_market_daily
 
 # 0a2. 美国利率数据同步（日频收益率曲线，紧跟 global_market_daily）
 35 6 * * 1-5 /app/daily_market_sync.sh us_rates_sync

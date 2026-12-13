@@ -26,6 +26,7 @@ fi
 #   CRON_STOCK_DAILY="40 17 * * 1-5"
 #   CRON_MONEYFLOW_DAILY="50 18 * * 1-5"
 #   CRON_EARNINGS_DAILY="30 18 * * 1-5"
+#   CRON_GLOBAL_MARKET_DAILY="30 6 * * *"
 #   CRON_REALTIME_DAILY_K="*/5 9-15 * * 1-5"
 RUNTIME_CRONTAB="/tmp/crontab_runtime.txt"
 cp "${CRONTAB_FILE}" "${RUNTIME_CRONTAB}"
@@ -51,6 +52,7 @@ override_cron_line() {
     echo "[Entrypoint] Override cron for ${task_cmd}: ${cron_expr}"
 }
 
+override_cron_line "${CRON_GLOBAL_MARKET_DAILY:-}" "global_market_daily"
 override_cron_line "${CRON_STOCKINFO_DAILY:-}" "stockinfo"
 override_cron_line "${CRON_STOCKINFO_DELISTED:-}" "stockinfo_delisted"
 override_cron_line "${CRON_STOCK_DAILY:-}" "stock"
