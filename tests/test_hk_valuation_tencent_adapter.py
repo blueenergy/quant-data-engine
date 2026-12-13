@@ -48,16 +48,29 @@ class _Session:
         return item
 
 
-def test_normalize_tencent_row_maps_pe_pb_and_market_cap():
+def test_normalize_tencent_row_maps_pe_and_market_cap():
     item = normalize_tencent_hk_row("00700", _fields(), trade_date="20261211")
 
     assert item is not None
     assert item["ts_code"] == "00700.HK"
     assert item["pe_ttm"] == 12.68
-    assert item["pb"] == 2.40
+    # PB is deliberately null: Tencent's PB fields disagree with Eastmoney.
+    assert item["pb"] is None
+    assert item["circ_mv"] == 31562.4179 * 1e8
     assert item["total_mv"] == 31562.4179 * 1e8
     assert item["source"] == "tencent_qt_hk"
     assert item["currency"] == "HKD"
+
+
+def test_normalize_tencent_row_uses_field45_as_total_cap():
+    item = normalize_tencent_hk_row(
+        "01336", _fields("01336", **{"44": "358.2148", "45": "1080.6109"}),
+        trade_date="20261211",
+    )
+
+    assert item is not None
+    assert item["circ_mv"] == 358.2148 * 1e8
+    assert item["total_mv"] == 1080.6109 * 1e8
 
 
 def test_normalize_tencent_row_skips_blank_price_and_short_payload():

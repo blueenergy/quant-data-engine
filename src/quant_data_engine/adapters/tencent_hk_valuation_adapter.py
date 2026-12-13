@@ -1,20 +1,24 @@
 """Tencent HK batch quote adapter for the daily valuation snapshot.
 
 Tencent's ``qt.gtimg.cn`` endpoint accepts many HK codes in one query and
-returns a ``~``-separated quote string per code.  For HK equities:
+returns a ``~``-separated quote string per code.  Verified against Eastmoney
+single-stock quotes on 2026-12-14:
 
 * field 1  = name
 * field 3  = last price
 * field 32 = pct change
-* field 39 = PE (Tencent quote page labels it 市盈率(TTM))
-* field 43 = PB
-* field 44 = total market cap in 亿 HKD
-* field 45 = float market cap in 亿 HKD (when present)
-* field 80 = currency (when present)
+* field 39 = PE TTM
+* field 44 = 港股市值（H 股股本 × 价格），单位亿 HKD  → circ_mv
+* field 45 = 总市值（总股本 × 价格），单位亿 HKD      → total_mv
+* field 75 = currency (when present)
+
+PB is *not* reliable here: Tencent's candidate fields (43/72) disagree with
+Eastmoney on most A+H names (e.g. 中国铁建 EM 0.16 vs Tencent 4.15/0.345), so
+``pb`` is left ``None``; fill it from Tushare HK financials or Eastmoney later.
 
 This source is used first because Eastmoney's ``push2`` list blocks the host
 after only a handful of pages, even at multi-second spacing.  Eastmoney remains
-available via ``--source eastmoney`` for comparison.
+available via ``--source eastmoney`` for comparison and for PB.
 """
 from __future__ import annotations
 
@@ -76,10 +80,9 @@ def normalize_tencent_hk_row(
     if not raw_code.isdigit() or len(raw_code) != 5:
         return None
     pe = _to_float(fields[39])
-    pb = _to_float(fields[43])
-    total_mv_yi = _to_float(fields[44])
-    circ_mv_yi = _to_float(fields[45]) if len(fields) > 45 else total_mv_yi
-    currency = str(fields[80]).strip() if len(fields) > 80 and fields[80] else "HKD"
+    hk_mv_yi = _to_float(fields[44])
+    total_mv_yi = _to_float(fields[45]) if len(fields) > 45 else hk_mv_yi
+    currency = str(fields[75]).strip() if len(fields) > 75 and fields[75] else "HKD"
 
     return {
         "trade_date": trade_date,
@@ -95,9 +98,11 @@ def normalize_tencent_hk_row(
         "pe_ttm": pe,
         "pe_ttm_source": "tencent_quote" if pe is not None else "missing",
         "pe_ttm_valid": bool(pe is not None and pe > 0),
-        "pb": pb,
+        # Tencent's PB fields are inconsistent with Eastmoney for A+H names;
+        # leave it null rather than publish a wrong multiple.
+        "pb": None,
         "total_mv": total_mv_yi * 1e8 if total_mv_yi is not None else None,
-        "circ_mv": circ_mv_yi * 1e8 if circ_mv_yi is not None else None,
+        "circ_mv": hk_mv_yi * 1e8 if hk_mv_yi is not None else None,
         "total_mv_currency": "HKD",
         "source": "tencent_qt_hk",
         "fetched_at": fetched_at or datetime.utcnow(),
