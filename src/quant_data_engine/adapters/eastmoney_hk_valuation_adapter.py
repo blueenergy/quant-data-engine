@@ -29,7 +29,10 @@ logger = logging.getLogger(__name__)
 
 HK_VALUATION_BASE_URL = "https://72.push2.eastmoney.com/api/qt/clist/get"
 HK_VALUATION_FIELDS = "f2,f3,f9,f12,f14,f20,f21,f23,f115"
-HK_VALUATION_FS = "m:128 t:1,m:128 t:2,m:128 t:3,m:128 t:4"
+# Eastmoney's HK list is split by security type: t:1 = funds/ETFs, t:2 = bonds,
+# t:3 = main-board stocks, t:4 = GEM stocks.  Only t:3+t:4 are equities; using
+# all four types pulls ~4,765 rows where nearly 2,000 are non-stocks.
+HK_VALUATION_FS = "m:128 t:3,m:128 t:4"
 DEFAULT_PAGE_SIZE = 100
 DEFAULT_MIN_INTERVAL_SEC = 4.0
 DEFAULT_MAX_RETRIES = 4
