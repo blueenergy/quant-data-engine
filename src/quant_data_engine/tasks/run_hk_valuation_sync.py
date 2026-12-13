@@ -1,10 +1,15 @@
 #!/usr/bin/env python3
-"""Sync HK whole-market PE/PB snapshot from Eastmoney -> quant_data.hk_daily_basic.
+"""Sync HK whole-market PE/PB snapshot -> quant_data.hk_daily_basic.
+
+Primary source: Tencent ``qt.gtimg.cn`` batch quotes (100 codes/request,
+PE/PB/market cap).  Fallback: Eastmoney ``push2`` list (full universe, but
+blocks the host after a handful of pages).
 
 Usage:
     python -m quant_data_engine.tasks.run_hk_valuation_sync --dry-run
+    python -m quant_data_engine.tasks.run_hk_valuation_sync --source tencent
+    python -m quant_data_engine.tasks.run_hk_valuation_sync --source eastmoney --dry-run
     python -m quant_data_engine.tasks.run_hk_valuation_sync --trade-date 20261211
-    python -m quant_data_engine.tasks.run_hk_valuation_sync --max-pages 2 --dry-run
 
 The snapshot is intentionally a separate collection from A-share
 ``financial_daily_basic``: HK prices are HKD and the universe/calendar differ.
@@ -27,6 +32,10 @@ from quant_data_engine.adapters.eastmoney_hk_valuation_adapter import (
     EastmoneyHKValuationAdapter,
     normalize_hk_valuation_row,
 )
+from quant_data_engine.adapters.tencent_hk_valuation_adapter import (
+    TencentHKValuationAdapter,
+    normalize_tencent_hk_row,
+)
 from quant_data_engine.repositories.hk_valuation_repository import HkValuationRepository
 from quant_data_engine.utils.ingestion_job import record_ingestion_run
 
@@ -34,25 +43,34 @@ logger = logging.getLogger(__name__)
 JOB = "hk_valuation"
 MIN_EXPECTED_ROWS = 1500
 HK_CLOSE_SETTLED = dt_time(16, 30)
+EASTMONEY_MIN_INTERVAL_SEC = 8.0
 
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Sync HK whole-market PE/PB snapshot")
     parser.add_argument("--trade-date", help="Snapshot trade date YYYYMMDD (default: latest completed HK session)")
     parser.add_argument("--dry-run", action="store_true", help="Fetch/normalize and print counts without writing")
-    parser.add_argument("--max-pages", type=int, default=None, help="Limit pages (testing)")
-    parser.add_argument("--page-size", type=int, default=100, help="Page size (max 100)")
+    parser.add_argument(
+        "--source",
+        choices=("tencent", "eastmoney", "auto"),
+        default="auto",
+        help="tencent (batch quotes, default) | eastmoney (push2 list) | auto (Tencent first, fallback Eastmoney)",
+    )
+    parser.add_argument("--batch-size", type=int, default=100, help="Tencent codes per request (max 100)")
+    parser.add_argument("--max-batches", type=int, default=None, help="Limit Tencent batches (testing)")
+    parser.add_argument("--max-pages", type=int, default=None, help="Limit Eastmoney pages (testing)")
+    parser.add_argument("--page-size", type=int, default=100, help="Eastmoney page size (max 100)")
     parser.add_argument(
         "--min-interval-sec",
         type=float,
-        default=float(os.getenv("HK_VALUATION_MIN_INTERVAL_SEC", "4")),
-        help="Minimum seconds between Eastmoney requests",
+        default=float(os.getenv("HK_VALUATION_MIN_INTERVAL_SEC", "0.5")),
+        help="Minimum seconds between Tencent requests; Eastmoney is forced to >=8s",
     )
     parser.add_argument(
         "--max-retries",
         type=int,
-        default=int(os.getenv("HK_VALUATION_MAX_RETRIES", "4")),
-        help="Retries per page",
+        default=int(os.getenv("HK_VALUATION_MAX_RETRIES", "2")),
+        help="Retries per batch/page",
     )
     parser.add_argument("--no-record-job", action="store_true", help="Skip job_status recording")
     parser.add_argument(
@@ -111,10 +129,9 @@ def _normalize_rows(
     trade_date: str,
     listed_codes: Optional[Set[str]],
     fetched_at: datetime,
-) -> tuple[List[Dict[str, Any]], Dict[str, int]]:
-    normalized: List[Dict[str, Any]] = []
+) -> tuple[List[Dict[str, Any]], Dict[str, Any]]:
     by_code: Dict[str, Dict[str, Any]] = {}
-    stats = {
+    stats: Dict[str, Any] = {
         "raw_rows": 0,
         "skipped_non_stock_or_rmb_counter": 0,
         "skipped_not_listed": 0,
@@ -138,6 +155,71 @@ def _normalize_rows(
     return normalized, stats
 
 
+def _fetch_tencent_rows(
+    db: Any, trade_date: str, args: argparse.Namespace, fetched_at: datetime
+) -> tuple[List[Dict[str, Any]], Dict[str, Any]]:
+    listed = _listed_codes(db)
+    if not listed:
+        raise RuntimeError("hk_stock_info has no listed codes; run hk_basic first")
+    raw_codes = sorted({str(code).split(".")[0].zfill(5) for code in listed})
+    adapter = TencentHKValuationAdapter(
+        min_interval_sec=args.min_interval_sec,
+        max_retries=args.max_retries,
+    )
+    records = adapter.fetch_all(
+        raw_codes, batch_size=args.batch_size, max_batches=args.max_batches
+    )
+    by_code: Dict[str, Dict[str, Any]] = {}
+    stats: Dict[str, Any] = {
+        "raw_rows": len(raw_codes),
+        "skipped_non_stock_or_rmb_counter": 0,
+        "skipped_not_listed": 0,
+        "duplicates": 0,
+        "missing_quotes": max(len(raw_codes) - len(records), 0),
+        "final_rows": 0,
+        "source": "tencent_qt_hk",
+    }
+    for record in records:
+        item = normalize_tencent_hk_row(
+            record.get("code", ""),
+            record.get("fields") or [],
+            trade_date=trade_date,
+            fetched_at=fetched_at,
+        )
+        if item is None:
+            stats["skipped_non_stock_or_rmb_counter"] += 1
+            continue
+        if item["ts_code"] not in listed:
+            stats["skipped_not_listed"] += 1
+            continue
+        if item["ts_code"] in by_code:
+            stats["duplicates"] += 1
+        by_code[item["ts_code"]] = item
+    stats["final_rows"] = len(by_code)
+    return list(by_code.values()), stats
+
+
+def _fetch_eastmoney_rows(
+    db: Any, trade_date: str, args: argparse.Namespace, fetched_at: datetime
+) -> tuple[List[Dict[str, Any]], Dict[str, Any]]:
+    listed = _listed_codes(db)
+    adapter = EastmoneyHKValuationAdapter(
+        min_interval_sec=max(args.min_interval_sec, EASTMONEY_MIN_INTERVAL_SEC),
+        max_retries=args.max_retries,
+    )
+    raw_rows = adapter.fetch_all(
+        page_size=min(args.page_size, 100), max_pages=args.max_pages
+    )
+    rows, stats = _normalize_rows(
+        raw_rows,
+        trade_date=trade_date,
+        listed_codes=listed,
+        fetched_at=fetched_at,
+    )
+    stats["source"] = "eastmoney_push2_hk"
+    return rows, stats
+
+
 def _quality_counts(rows: Iterable[Dict[str, Any]]) -> Dict[str, int]:
     positive = sum(1 for row in rows if row.get("pe_ttm") is not None and row["pe_ttm"] > 0)
     non_positive = sum(1 for row in rows if row.get("pe_ttm") is not None and row["pe_ttm"] <= 0)
@@ -147,6 +229,26 @@ def _quality_counts(rows: Iterable[Dict[str, Any]]) -> Dict[str, int]:
         "pe_non_positive": non_positive,
         "pe_missing": missing,
     }
+
+
+def _fetch_rows(
+    db: Any, trade_date: str, args: argparse.Namespace, fetched_at: datetime
+) -> tuple[List[Dict[str, Any]], Dict[str, Any]]:
+    if args.source == "tencent":
+        return _fetch_tencent_rows(db, trade_date, args, fetched_at)
+    if args.source == "eastmoney":
+        return _fetch_eastmoney_rows(db, trade_date, args, fetched_at)
+
+    try:
+        rows, stats = _fetch_tencent_rows(db, trade_date, args, fetched_at)
+        if len(rows) >= MIN_EXPECTED_ROWS or args.allow_low_coverage:
+            return rows, stats
+        raise RuntimeError(
+            f"Tencent coverage too low: {len(rows)} rows < {MIN_EXPECTED_ROWS}"
+        )
+    except Exception as exc:
+        logger.warning("Tencent HK source failed/low coverage (%s); falling back to Eastmoney", exc)
+        return _fetch_eastmoney_rows(db, trade_date, args, fetched_at)
 
 
 def main() -> int:
@@ -160,27 +262,16 @@ def main() -> int:
         settings.mongo_uri, settings.data_db, ensure_indexes=not args.dry_run
     )
     trade_date = resolve_trade_date(repo.db, args.trade_date)
-    listed_codes = _listed_codes(repo.db)
     logger.info(
-        "HK valuation sync date=%s listed_codes=%s dry_run=%s",
+        "HK valuation sync date=%s dry_run=%s source=%s",
         trade_date,
-        len(listed_codes) if listed_codes is not None else "unfiltered",
         args.dry_run,
+        args.source,
     )
 
-    adapter = EastmoneyHKValuationAdapter(
-        min_interval_sec=args.min_interval_sec,
-        max_retries=args.max_retries,
-    )
     fetched_at = datetime.utcnow()
     try:
-        raw_rows = adapter.fetch_all(page_size=min(args.page_size, 100), max_pages=args.max_pages)
-        rows, stats = _normalize_rows(
-            raw_rows,
-            trade_date=trade_date,
-            listed_codes=listed_codes,
-            fetched_at=fetched_at,
-        )
+        rows, stats = _fetch_rows(repo.db, trade_date, args, fetched_at)
         quality = _quality_counts(rows)
         if len(rows) < MIN_EXPECTED_ROWS and not args.allow_low_coverage:
             raise RuntimeError(
@@ -205,12 +296,12 @@ def main() -> int:
                 JOB,
                 trade_date,
                 records_changed=changed,
-                rows_raw=stats["raw_rows"],
-                rows_final=stats["final_rows"],
+                rows_raw=stats.get("raw_rows"),
+                rows_final=stats.get("final_rows"),
                 pe_positive=quality["pe_positive"],
                 pe_non_positive=quality["pe_non_positive"],
                 pe_missing=quality["pe_missing"],
-                source="eastmoney_push2_hk",
+                source=stats.get("source"),
             )
             logger.info("job_status recorded (%s)", JOB)
         return 0
