@@ -502,7 +502,7 @@ run_overseas_equity_sync() {
 run_hk_valuation_sync() {
     log_msg "开始执行港股全市场 PE/PB 快照（东财 push2）..."
     check_and_install_package
-    cd "$SCRIPT_DIR" && python -m quant_data_engine.tasks.run_hk_valuation_sync 2>&1 | tee -a ${LOG_DIR}/hk_valuation_${DATE}.log
+    cd "$SCRIPT_DIR" && python -m quant_data_engine.tasks.run_hk_valuation_sync --min-interval-sec 8 2>&1 | tee -a ${LOG_DIR}/hk_valuation_${DATE}.log
     if [ ${PIPESTATUS[0]} -eq 0 ]; then
         log_msg "港股估值快照同步任务执行成功！"
     else
