@@ -58,7 +58,9 @@
 # 0a4. 全球指数日线（tushare index_global）：HKTECH 主源（Yahoo 对 HSTECH.HK 只给 1 根）
 #      + HSI/N225/KS11/TWII 补缺（Yahoo 会把某天亚洲指数的 OHLC 全置 null，如 2026-11-25）。
 #      必须排在 06:30 的 global_market_daily 之后，只补缺失日期，不覆盖 Yahoo 已有值。
-45 6 * * 1-5 /app/daily_market_sync.sh index_global_sync
+#      必须每天跑：周六 06:45 这次收周五港股（周五 16:00 收盘）；只在 1-5 跑会让
+#      HSTECH.HK 周末停在前一个周四。
+45 6 * * * /app/daily_market_sync.sh index_global_sync
 
 # 0b. 美股板块风险扫描（us_semicon / us_tech / us_macro，依赖上一步数据）
 #     北京 07:00 运行，结果在 A 股 09:30 开盘前已就绪
