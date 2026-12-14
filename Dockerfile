@@ -15,9 +15,11 @@ RUN sed -i 's/deb.debian.org/mirrors.aliyun.com/g' /etc/apt/sources.list.d/debia
     ca-certificates \
     curl \
     tzdata \
-    git \
     procps \
     && rm -rf /var/lib/apt/lists/*
+# No git: nothing in this image calls it, and it drags in perl plus
+# perl-modules -- ~100 MB of the image for nothing. It was installed to
+# "have git available" and was never used.
 
 # MongoDB Database Tools provide mongodump/mongorestore for backups.
 # Install the standalone tools package instead of adding a mongodb-org/7.0 apt
