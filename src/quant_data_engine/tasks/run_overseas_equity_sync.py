@@ -129,10 +129,16 @@ def main(argv=None) -> int:
 
     if args.dataset == "tradecal":
         start = args.start or DEFAULT_CAL_START
+        # Default end includes future open days: the valuation / daily syncs
+        # read this calendar to resolve "today", so a calendar that stops at
+        # the last Sunday-run date makes them fall back to an older session.
+        cal_end = args.end or (
+            datetime.today() + timedelta(days=90)
+        ).strftime("%Y%m%d")
         if args.dry_run:
-            logger.info("dry-run %s tradecal %s..%s", args.market, start, end_date)
+            logger.info("dry-run %s tradecal %s..%s", args.market, start, cal_end)
             return 0
-        result = pipeline.run_tradecal(start, end_date)
+        result = pipeline.run_tradecal(start, cal_end)
         rc = int(result.get("records") or 0)
         status = result.get("status") or "success"
         if not args.no_record_job:

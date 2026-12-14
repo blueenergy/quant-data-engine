@@ -38,10 +38,21 @@ DEFAULT_BATCH_SIZE = 100
 DEFAULT_MIN_INTERVAL_SEC = 0.5
 DEFAULT_MAX_RETRIES = 2
 _LINE_RE = re.compile(r'v_hk([0-9]{5})="([^"]*)"')
+_QUOTE_TIME_RE = re.compile(r"^(\d{4})[/-](\d{2})[/-](\d{2})")
 
 
 class TencentHKValuationError(RuntimeError):
     """Raised when a Tencent HK batch cannot be fetched after retries."""
+
+
+def quote_trade_date(fields: Sequence[str]) -> Optional[str]:
+    """Return the session date carried by field 30 (``YYYY/MM/DD HH:MM:SS``)."""
+    if len(fields) <= 30:
+        return None
+    match = _QUOTE_TIME_RE.match(str(fields[30] or "").strip())
+    if not match:
+        return None
+    return f"{match.group(1)}{match.group(2)}{match.group(3)}"
 
 
 def _to_float(value: Any) -> Optional[float]:
@@ -213,4 +224,5 @@ __all__ = [
     "TencentHKValuationAdapter",
     "TencentHKValuationError",
     "normalize_tencent_hk_row",
+    "quote_trade_date",
 ]

@@ -35,6 +35,7 @@ from quant_data_engine.adapters.eastmoney_hk_valuation_adapter import (
 from quant_data_engine.adapters.tencent_hk_valuation_adapter import (
     TencentHKValuationAdapter,
     normalize_tencent_hk_row,
+    quote_trade_date,
 )
 from quant_data_engine.repositories.hk_valuation_repository import HkValuationRepository
 from quant_data_engine.utils.ingestion_job import record_ingestion_run
@@ -94,21 +95,36 @@ def _latest_open_date(db: Any, *, before: Optional[str] = None) -> Optional[str]
 
 
 def resolve_trade_date(db: Any, explicit: Optional[str] = None) -> str:
-    """Resolve the snapshot date.
+    """Resolve the snapshot date from the HK calendar.
 
     On a weekday before the HK close we deliberately use the previous open
     session, so a manual run cannot freeze an intraday quote as a daily close.
+
+    If the calendar has no row for today (e.g. hk_tradecal has not run since
+    last Sunday — 2026-12-14 incident), fall back to a weekday heuristic
+    instead of the last known open date; the Tencent source additionally
+    re-derives the date from the quote timestamps themselves.
     """
     if explicit:
         return str(explicit).strip()
     now = datetime.now()
     today = now.strftime("%Y%m%d")
-    today_is_open = db["hk_trade_calendar"].find_one(
-        {"cal_date": today, "is_open": 1}, {"cal_date": 1}
-    )
-    if today_is_open and now.time() < HK_CLOSE_SETTLED:
+    before_close = now.time() < HK_CLOSE_SETTLED
+    today_doc = db["hk_trade_calendar"].find_one({"cal_date": today}, {"is_open": 1})
+    if today_doc is not None:
+        if int(today_doc.get("is_open") or 0) == 1 and not before_close:
+            return today
         return _latest_open_date(db, before=today) or today
-    return _latest_open_date(db) or today
+    if before_close or not _is_weekday(today):
+        return _latest_open_date(db, before=today) or today
+    return today
+
+
+def _is_weekday(date_str: str) -> bool:
+    try:
+        return datetime.strptime(str(date_str), "%Y%m%d").weekday() < 5
+    except ValueError:
+        return False
 
 
 def _listed_codes(db: Any) -> Optional[Set[str]]:
@@ -157,7 +173,7 @@ def _normalize_rows(
 
 def _fetch_tencent_rows(
     db: Any, trade_date: str, args: argparse.Namespace, fetched_at: datetime
-) -> tuple[List[Dict[str, Any]], Dict[str, Any]]:
+) -> tuple[List[Dict[str, Any]], Dict[str, Any], str]:
     listed = _listed_codes(db)
     if not listed:
         raise RuntimeError("hk_stock_info has no listed codes; run hk_basic first")
@@ -169,6 +185,22 @@ def _fetch_tencent_rows(
     records = adapter.fetch_all(
         raw_codes, batch_size=args.batch_size, max_batches=args.max_batches
     )
+    # The quote payload carries its own session date (field 30).  Prefer it
+    # over the calendar guess so a stale calendar or a holiday cannot stamp
+    # today's close onto an older trade_date (2026-12-14 incident).
+    quote_dates = [
+        d
+        for d in (quote_trade_date(r.get("fields") or []) for r in records)
+        if d
+    ]
+    actual_date = max(quote_dates) if quote_dates else trade_date
+    if actual_date != trade_date:
+        logger.warning(
+            "Resolved trade_date=%s but Tencent quotes carry %s; using %s",
+            trade_date,
+            actual_date,
+            actual_date,
+        )
     by_code: Dict[str, Dict[str, Any]] = {}
     stats: Dict[str, Any] = {
         "raw_rows": len(raw_codes),
@@ -183,7 +215,7 @@ def _fetch_tencent_rows(
         item = normalize_tencent_hk_row(
             record.get("code", ""),
             record.get("fields") or [],
-            trade_date=trade_date,
+            trade_date=actual_date,
             fetched_at=fetched_at,
         )
         if item is None:
@@ -196,12 +228,12 @@ def _fetch_tencent_rows(
             stats["duplicates"] += 1
         by_code[item["ts_code"]] = item
     stats["final_rows"] = len(by_code)
-    return list(by_code.values()), stats
+    return list(by_code.values()), stats, actual_date
 
 
 def _fetch_eastmoney_rows(
     db: Any, trade_date: str, args: argparse.Namespace, fetched_at: datetime
-) -> tuple[List[Dict[str, Any]], Dict[str, Any]]:
+) -> tuple[List[Dict[str, Any]], Dict[str, Any], str]:
     listed = _listed_codes(db)
     adapter = EastmoneyHKValuationAdapter(
         min_interval_sec=max(args.min_interval_sec, EASTMONEY_MIN_INTERVAL_SEC),
@@ -217,7 +249,7 @@ def _fetch_eastmoney_rows(
         fetched_at=fetched_at,
     )
     stats["source"] = "eastmoney_push2_hk"
-    return rows, stats
+    return rows, stats, trade_date
 
 
 def _quality_counts(rows: Iterable[Dict[str, Any]]) -> Dict[str, int]:
@@ -233,16 +265,16 @@ def _quality_counts(rows: Iterable[Dict[str, Any]]) -> Dict[str, int]:
 
 def _fetch_rows(
     db: Any, trade_date: str, args: argparse.Namespace, fetched_at: datetime
-) -> tuple[List[Dict[str, Any]], Dict[str, Any]]:
+) -> tuple[List[Dict[str, Any]], Dict[str, Any], str]:
     if args.source == "tencent":
         return _fetch_tencent_rows(db, trade_date, args, fetched_at)
     if args.source == "eastmoney":
         return _fetch_eastmoney_rows(db, trade_date, args, fetched_at)
 
     try:
-        rows, stats = _fetch_tencent_rows(db, trade_date, args, fetched_at)
+        rows, stats, actual_date = _fetch_tencent_rows(db, trade_date, args, fetched_at)
         if len(rows) >= MIN_EXPECTED_ROWS or args.allow_low_coverage:
-            return rows, stats
+            return rows, stats, actual_date
         raise RuntimeError(
             f"Tencent coverage too low: {len(rows)} rows < {MIN_EXPECTED_ROWS}"
         )
@@ -271,7 +303,7 @@ def main() -> int:
 
     fetched_at = datetime.utcnow()
     try:
-        rows, stats = _fetch_rows(repo.db, trade_date, args, fetched_at)
+        rows, stats, trade_date = _fetch_rows(repo.db, trade_date, args, fetched_at)
         quality = _quality_counts(rows)
         if len(rows) < MIN_EXPECTED_ROWS and not args.allow_low_coverage:
             raise RuntimeError(

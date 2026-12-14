@@ -6,6 +6,7 @@ import requests
 from quant_data_engine.adapters.tencent_hk_valuation_adapter import (
     TencentHKValuationAdapter,
     normalize_tencent_hk_row,
+    quote_trade_date,
 )
 
 
@@ -71,6 +72,15 @@ def test_normalize_tencent_row_uses_field45_as_total_cap():
     assert item is not None
     assert item["circ_mv"] == 358.2148 * 1e8
     assert item["total_mv"] == 1080.6109 * 1e8
+
+
+def test_quote_trade_date_reads_field30():
+    fields = _fields()
+    fields[30] = "2026/12/14 16:08:08"
+    assert quote_trade_date(fields) == "20261214"
+    fields[30] = "-"
+    assert quote_trade_date(fields) is None
+    assert quote_trade_date([]) is None
 
 
 def test_normalize_tencent_row_skips_blank_price_and_short_payload():
