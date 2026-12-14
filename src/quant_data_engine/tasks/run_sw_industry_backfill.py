@@ -293,7 +293,12 @@ def _resample_daily_to_period(
             continue
 
         resampled = df[list(present_rules.keys())].resample(freq, label="right", closed="right").agg(present_rules)
-        resampled = resampled.dropna(how="all")
+        # Empty buckets are NOT all-NaN: sum of "vol"/"amount" is 0.0, so
+        # dropna(how="all") keeps them and "last" leaves a NaT period date,
+        # which later crashes upsert_*_batch with "cannot convert float NaN to
+        # integer" (seen on sparse codes like 801611.SI).  The period date is
+        # the only column that is genuinely null for a bucket with no rows.
+        resampled = resampled.dropna(subset=["_period_trade_date"])
 
         if resampled.empty:
             continue
