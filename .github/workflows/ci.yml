@@ -56,9 +56,13 @@ jobs:
     # lost 3h36m to one that stalled after the build had finished, and a
     # stalled job here blocks release (needs: below) the same way. That stall was
     # the ACR leg, which is back in this job now as a direct push, so the timeout
-    # guards both legs. A healthy cold build is ~10 min and a warm one ~2, so 20
-    # fails fast without false alarms.
-    timeout-minutes: 20
+    # guards both legs. A healthy cold build is ~10 min and a warm one ~2.
+    # 2026-12-14: 20 was not enough. The cross-border write to ACR stalls on a
+    # bad day -- the same image that pushed in 17 min at 10:00 was still going
+    # 45 min later at 20:00 -- and the timeout killed the job, so the release
+    # step was skipped and the old image stayed live. 90 is what quantAnalyzer
+    # and quant-strategy-manager already use.
+    timeout-minutes: 90
     steps:
       - name: Checkout
         uses: actions/checkout@v4
