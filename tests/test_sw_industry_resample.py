@@ -131,3 +131,35 @@ def test_monthly_resume_does_not_overwrite_when_daily_is_stale():
     assert total == 0
     assert repo.monthly_records == []
     assert repo.monthly_coll.deleted == []
+
+
+def test_monthly_skips_empty_buckets_on_sparse_code():
+    """A bucket with no source rows must not be emitted as a NaN trade_date.
+
+    pandas sums "vol"/"amount" of an empty bucket to 0.0, so dropna(how="all")
+    kept the row and the upsert crashed with "cannot convert float NaN to
+    integer" (hit by 801611.SI on a full-history resample).
+    """
+    rows = [
+        {"ts_code": "801611.SI", "trade_date": "20160801", "open": 234.7, "high": 234.9,
+         "low": 234.6, "close": 234.8, "vol": 1000, "amount": 2000},
+        {"ts_code": "801611.SI", "trade_date": "20160930", "open": 235.9, "high": 236.5,
+         "low": 235.8, "close": 236.5, "vol": 1000, "amount": 2000},
+        # October 2016 has no rows at all.
+        {"ts_code": "801611.SI", "trade_date": "20161107", "open": 235.8, "high": 236.5,
+         "low": 235.8, "close": 236.4, "vol": 1000, "amount": 2000},
+    ]
+    repo = _Repo(rows)
+
+    _resample_daily_to_period(
+        repo,
+        period="monthly",
+        start="",
+        end="20161107",     # keep sw_daily "fresh" so the last bucket is not dropped
+        resume=False,
+        dry_run=False,
+    )
+
+    trade_dates = [row["trade_date"] for row in repo.monthly_records]
+    assert trade_dates == ["20160801", "20160930", "20161107"]
+    assert all(isinstance(d, str) for d in trade_dates)

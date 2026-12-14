@@ -16,9 +16,12 @@ from quant_data_engine.contracts.reconciler import (
     chunk_missing_days,
     compress_missing_ranges,
     evaluate_coverage,
+    expected_period_ends,
     judge_violations,
     mature_quarter_ends,
     period_disclosure_deadline,
+    period_key,
+    present_period_dates,
     quarter_ends_in_range,
     topological_order,
 )
@@ -997,3 +1000,97 @@ def test_expected_days_drop_publication_lag():
     )
     c = parse_contract(_catalog_entry(publication_lag_trading_days=1))
     assert r.expected_trading_days(c, as_of="20240104") == ["20240102", "20240103"]
+
+
+# ── calendar_periods completeness (weekly/monthly bars) ──────────────────────────
+def _period_entry(period: str, **sla_overrides: Any) -> Dict[str, Any]:
+    sla = {"max_lag_trading_days": 2, "min_coverage_pct": 99.0, "min_units": 120}
+    sla.update(sla_overrides)
+    entry = _catalog_entry(
+        storage={"database": "quant_data", "collection": "sw_monthly",
+                 "date_field": "trade_date", "symbol_field": "ts_code"},
+        window={"start": "20200101", "end": "rolling"},
+        sla=sla,
+        completeness={"kind": "calendar_periods", "period": period},
+    )
+    entry["id"] = f"sw_{period}"
+    return entry
+
+
+def test_parse_contract_reads_calendar_periods_and_min_units():
+    c = parse_contract(_period_entry("monthly"))
+    assert c.completeness.kind == "calendar_periods"
+    assert c.completeness.period == "monthly"
+    assert c.sla.min_units == 120
+
+
+def test_period_key_monthly_and_weekly():
+    assert period_key("20200123", "monthly") == "202001"
+    # 2020-01-23 is a Thursday in ISO week 4.
+    assert period_key("20200123", "weekly") == "2020-W04"
+    assert period_key("20200124", "weekly") == "2020-W04"
+    assert period_key("20200127", "weekly") == "2020-W05"
+
+
+def test_expected_period_ends_monthly_uses_last_open_day():
+    days = ["20200102", "20200123", "20200203", "20200228"]
+    assert expected_period_ends(days, "monthly") == ["20200123", "20200228"]
+
+
+def test_expected_period_ends_weekly_respects_holiday():
+    days = ["20200106", "20200109", "20200110", "20200113"]  # week 2 ends Thu 01-09
+    assert expected_period_ends(days, "weekly") == ["20200110", "20200113"]
+
+
+def test_present_period_dates_maps_bars_into_buckets():
+    expected = ["20200123", "20200228"]
+    actual = {"20200123", "20200227"}      # February bar is one day behind
+    present = present_period_dates(actual, expected, "monthly")
+    assert present == {"20200123", "20200227"}   # freshness stays honest
+
+
+def test_judge_flags_min_units():
+    c = parse_contract(_period_entry("monthly", max_lag_trading_days=99,
+                                     min_coverage_pct=0.0, min_units=120))
+    cov = evaluate_coverage(
+        ["20200123", "20200228"], {"20200123", "20200228"}
+    )
+    reasons = judge_violations(cov, c)
+    assert any("history depth" in r for r in reasons)
+
+
+def test_judge_calendar_periods_coverage_message_says_periods():
+    c = parse_contract(_period_entry("monthly", max_lag_trading_days=99,
+                                     min_coverage_pct=99.0, min_units=0))
+    cov = evaluate_coverage(["20200123", "20200228"], {"20200123"})
+    reasons = judge_violations(cov, c)
+    assert any("periods missing" in r for r in reasons)
+
+
+def test_expand_period_bounds_monthly_and_weekly():
+    r = _FakeReconciler(open_days=[], actual=[])
+    monthly = parse_contract(_period_entry("monthly"))
+    weekly = parse_contract(_period_entry("weekly"))
+    assert r._expand_period_bounds(monthly, "20200123", "20200228") == ("20200101", "20200229")
+    assert r._expand_period_bounds(weekly, "20200108", "20200115") == ("20200106", "20200119")
+    daily = parse_contract(_catalog_entry())
+    assert r._expand_period_bounds(daily, "20200108", "20200115") == ("20200108", "20200115")
+
+
+def test_reconcile_calendar_periods_ok_when_all_months_present():
+    days = ["20200102", "20200123", "20200203", "20200228"]
+    r = _FakeReconciler(open_days=days, actual=["20200123", "20200228"])
+    c = parse_contract(_period_entry("monthly", min_units=0))
+    res = r.reconcile(c, apply_repair=False, as_of="20200228")
+    assert res.status == "ok"
+    assert res.coverage.expected_days == 2
+    assert res.coverage.present_days == 2
+
+
+def test_reconcile_calendar_periods_flags_missing_month():
+    days = ["20200102", "20200123", "20200203", "20200228"]
+    r = _FakeReconciler(open_days=days, actual=["20200123"])
+    c = parse_contract(_period_entry("monthly", min_units=0))
+    res = r.reconcile(c, apply_repair=False, as_of="20200228")
+    assert res.status == "violated"
+    assert res.coverage.missing_sorted == ["20200228"]

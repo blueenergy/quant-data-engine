@@ -8,6 +8,7 @@ notifier.
 """
 from __future__ import annotations
 
+import calendar
 import logging
 import os
 import subprocess
@@ -49,6 +50,53 @@ def compress_missing_ranges(
     if run:
         ranges.append((run[0], run[-1]))
     return ranges
+
+
+def period_key(day: str, period: str) -> str:
+    """Calendar bucket key for a YYYYMMDD trading day.
+
+    ``monthly`` -> ``YYYYMM``; ``weekly`` -> ISO ``YYYY-Www``. ISO weeks match
+    pandas ``W-FRI`` resample buckets because trading days never fall on
+    Saturday/Sunday.
+    """
+    d = str(day)[:8]
+    if period == "weekly":
+        iso = datetime.strptime(d, "%Y%m%d").isocalendar()
+        return f"{iso[0]}-W{iso[1]:02d}"
+    return d[:6]
+
+
+def expected_period_ends(open_days: Sequence[str], period: str) -> List[str]:
+    """Last open trading day of each calendar bucket, ascending.
+
+    Weekly/monthly bars are dated at the last *actual* trading day of their
+    bucket (see run_sw_industry_backfill), so the period label must be that
+    day, not the calendar month/week end.
+    """
+    buckets: Dict[str, str] = {}
+    for day in open_days:
+        key = period_key(day, period)
+        if key not in buckets or day > buckets[key]:
+            buckets[key] = day
+    return [buckets[k] for k in sorted(buckets)]
+
+
+def present_period_dates(
+    actual_days: Iterable[str], expected_ends: Sequence[str], period: str
+) -> Set[str]:
+    """Map stored bars to their bucket, returning the latest bar date per bucket.
+
+    Returning the *actual* date (rather than the expected label) keeps the
+    freshness lag honest: an in-progress month whose bar still points at
+    yesterday's trading day is one unit behind, not magically current.
+    """
+    latest: Dict[str, str] = {}
+    for day in actual_days:
+        key = period_key(day, period)
+        if key not in latest or day > latest[key]:
+            latest[key] = day
+    expected_keys = {period_key(e, period) for e in expected_ends}
+    return {latest[k] for k in expected_keys if k in latest}
 
 
 @dataclass
@@ -108,6 +156,11 @@ def judge_violations(
     """Return a list of human-readable SLA violation reasons (empty = healthy)."""
     sla = contract.sla
     reasons: List[str] = []
+    unit = (
+        "periods"
+        if contract.completeness.kind in ("calendar_periods", "report_periods")
+        else "trading days"
+    )
     if cov.lag_trading_days > sla.max_lag_trading_days:
         reasons.append(
             f"freshness lag {cov.lag_trading_days} trading day(s) "
@@ -117,7 +170,12 @@ def judge_violations(
     if cov.coverage_pct < sla.min_coverage_pct:
         reasons.append(
             f"coverage {cov.coverage_pct:.2f}% < min {sla.min_coverage_pct:.2f}% "
-            f"({cov.missing_days} of {cov.expected_days} trading days missing)"
+            f"({cov.missing_days} of {cov.expected_days} {unit} missing)"
+        )
+    if sla.min_units > 0 and cov.present_days < sla.min_units:
+        reasons.append(
+            f"history depth {cov.present_days} {unit} < min {sla.min_units} "
+            f"(window start {contract.window.start})"
         )
     if (
         sla.min_symbols_latest_day > 0
@@ -364,14 +422,20 @@ class ContractReconciler:
         if contract.completeness.kind == "report_periods":
             end = self._effective_end(contract, as_of)
             return mature_quarter_ends(contract.window.start, end)
-        return self.expected_trading_days(contract, as_of)
+        days = self.expected_trading_days(contract, as_of)
+        if contract.completeness.kind == "calendar_periods":
+            return expected_period_ends(days, contract.completeness.period)
+        return days
 
     def _present_units(self, contract: Contract, expected: List[str]) -> Set[str]:
         if not expected:
             return set()
         if contract.completeness.kind == "report_periods":
             return {p for p in expected if self._period_present(contract, p)}
-        return self.actual_days(contract, expected[0], expected[-1])
+        actual = self.actual_days(contract, expected[0], expected[-1])
+        if contract.completeness.kind == "calendar_periods":
+            return present_period_dates(actual, expected, contract.completeness.period)
+        return actual
 
     def _period_present(self, contract: Contract, period: str) -> bool:
         """A report period is present if its row count meets the coverage bar.
@@ -425,6 +489,26 @@ class ContractReconciler:
             return False, f"exit {proc.returncode}: {tail}"
         return True, "ok"
 
+    @staticmethod
+    def _expand_period_bounds(contract: Contract, start: str, end: str) -> Tuple[str, str]:
+        """Widen a period label to its full bucket before repairing.
+
+        A monthly bar labelled 20200123 can only be rebuilt from the whole of
+        January, not from that single day; passing the label through would
+        resample one day and silently overwrite the month with a daily bar.
+        """
+        if contract.completeness.kind != "calendar_periods":
+            return start, end
+        s = datetime.strptime(start, "%Y%m%d")
+        e = datetime.strptime(end, "%Y%m%d")
+        if contract.completeness.period == "weekly":
+            s -= timedelta(days=s.weekday())
+            e += timedelta(days=6 - e.weekday())
+        else:
+            s = s.replace(day=1)
+            e = e.replace(day=calendar.monthrange(e.year, e.month)[1])
+        return s.strftime("%Y%m%d"), e.strftime("%Y%m%d")
+
     def repair(self, contract: Contract, cov: CoverageEval) -> Dict[str, Any]:
         chunks = chunk_missing_days(
             cov.missing_sorted, contract.on_violation.max_repair_window_days
@@ -440,6 +524,7 @@ class ContractReconciler:
             result.update(attempted=False, errors=["no repair_task configured"])
             return result
         for start, end in chunks:
+            start, end = self._expand_period_bounds(contract, start, end)
             ok, msg = self._run_repair_task(contract, start, end)
             if ok:
                 result["succeeded"] += 1

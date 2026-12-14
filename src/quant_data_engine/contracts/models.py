@@ -53,6 +53,11 @@ class SLA:
     max_lag_trading_days: int = 1
     min_coverage_pct: float = 99.0
     min_symbols_latest_day: int = 0   # 0 disables the per-day symbol-count check
+    # Minimum number of present units (trading days / report periods /
+    # calendar periods). Guards history depth: a collection can be 100% covered
+    # over its window and still be truncated (e.g. sw_monthly had only the last
+    # 48 months). 0 disables the check.
+    min_units: int = 0
     max_run_lag_days: int = 2         # run_recency: max calendar days since last run
     # run_recency only proves the job ran, not that it wrote anything: hk_hold
     # sat 133 days stale while its contract read "ok" because the task kept
@@ -108,11 +113,17 @@ class Completeness:
       - report_periods: units are mature quarter-ends (disclosure deadline
         passed); a period is present if its row count meets the per-period
         coverage threshold against the universe.
+      - calendar_periods: units are calendar buckets (months or ISO weeks)
+        derived from the exchange calendar, each labelled by its last open
+        trading day. A period is present if any stored row falls inside it.
+        This is the right model for weekly/monthly bars, which carry one row
+        per period, not one row per trading day.
     """
     kind: str = "calendar_trading_days"
     per_period_min_coverage_pct: float = 80.0
     universe: Optional[UniverseSpec] = None
     min_docs: int = 0                       # snapshot: collection present if count >= min_docs
+    period: str = "monthly"                 # calendar_periods: monthly | weekly
 
 
 @dataclass
@@ -203,6 +214,7 @@ def parse_contract(entry: Dict[str, Any]) -> Optional[Contract]:
         max_lag_trading_days=_as_int(sla_raw.get("max_lag_trading_days"), 1),
         min_coverage_pct=_as_float(sla_raw.get("min_coverage_pct"), 99.0),
         min_symbols_latest_day=_as_int(sla_raw.get("min_symbols_latest_day"), 0),
+        min_units=_as_int(sla_raw.get("min_units"), 0),
         max_run_lag_days=_as_int(sla_raw.get("max_run_lag_days"), 2),
         max_data_lag_days=_as_int(sla_raw.get("max_data_lag_days"), 0),
     )
@@ -246,6 +258,7 @@ def parse_contract(entry: Dict[str, Any]) -> Optional[Contract]:
         per_period_min_coverage_pct=_as_float(comp_raw.get("per_period_min_coverage_pct"), 80.0),
         universe=universe,
         min_docs=_as_int(comp_raw.get("min_docs"), 0),
+        period=str(comp_raw.get("period") or "monthly"),
     )
 
     return Contract(
