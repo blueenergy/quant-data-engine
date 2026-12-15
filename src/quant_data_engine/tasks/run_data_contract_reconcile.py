@@ -133,8 +133,14 @@ def _print_result(contract: Contract, result: ReconcileResult, apply: bool) -> N
     print(f"   Mode: {'APPLY (auto-repair)' if apply else 'DRY-RUN (judge only)'}")
     print(f"   Status: {result.status}")
     if cov is not None:
+        # Period-based contracts count months/weeks, not trading days.
+        unit = (
+            "periods"
+            if contract.completeness.kind in ("calendar_periods", "report_periods")
+            else "trading days"
+        )
         print(f"   Coverage: {cov.coverage_pct:.2f}%  "
-              f"({cov.present_days}/{cov.expected_days} trading days)")
+              f"({cov.present_days}/{cov.expected_days} {unit})")
         print(f"   Freshness: lag={cov.lag_trading_days}  "
               f"latest_actual={cov.latest_actual}  latest_expected={cov.latest_expected}")
         if cov.missing_ranges:

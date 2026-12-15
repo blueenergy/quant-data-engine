@@ -13,6 +13,8 @@ import pytest
 from quant_data_engine.contracts.models import OnViolation, StorageSpec, parse_contract
 from quant_data_engine.contracts.reconciler import (
     ContractReconciler,
+    CoverageEval,
+    ReconcileResult,
     chunk_missing_days,
     compress_missing_ranges,
     evaluate_coverage,
@@ -1094,3 +1096,21 @@ def test_reconcile_calendar_periods_flags_missing_month():
     res = r.reconcile(c, apply_repair=False, as_of="20200228")
     assert res.status == "violated"
     assert res.coverage.missing_sorted == ["20200228"]
+
+
+def test_print_result_labels_calendar_periods(capsys):
+    from quant_data_engine.tasks.run_data_contract_reconcile import _print_result
+
+    c = parse_contract(_period_entry("monthly", min_units=0))
+    cov = CoverageEval(
+        expected_days=126, present_days=126, missing_days=0, coverage_pct=100.0,
+        latest_expected="20261215", latest_actual="20261215", lag_trading_days=0,
+    )
+    res = ReconcileResult(
+        contract_id=c.id, status="ok", coverage=cov, symbols_latest_day=None,
+        violations=[], repair=None, alerted=False,
+    )
+    _print_result(c, res, apply=False)
+    out = capsys.readouterr().out
+    assert "126/126 periods" in out
+    assert "trading days" not in out
