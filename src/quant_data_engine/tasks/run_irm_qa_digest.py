@@ -146,6 +146,41 @@ def already_sent(settings, slot: str, date: str) -> bool:
         client.close()
 
 
+def _is_trading_day(data_db, now: datetime) -> bool:
+    """SSE open-day check backed by ``quant_data.trade_calendar``.
+
+    Mirrors ``bridges/bigqmt/calendar.py`` without importing the heavy bridge
+    package from this task.
+    """
+    if now.weekday() >= 5:
+        return False
+    doc = data_db["trade_calendar"].find_one(
+        {"trade_date": now.strftime("%Y%m%d")}, {"_id": 1, "is_open": 1}
+    )
+    if doc is None:
+        return False
+    return str(doc.get("is_open", 1)).strip().lower() in {"1", "true", "yes", "y", "open"}
+
+
+def summary_missing_for_evening(
+    latest_date: str, today: str, *, slot: str, is_trading_day: bool
+) -> bool:
+    """Evening digest expects today's summary; flag when only an older one exists."""
+    if slot != "evening":
+        return False
+    if not is_trading_day:
+        return False
+    return bool(latest_date) and latest_date < today
+
+
+def build_missing_summary_alert(latest_date: str, today: str) -> str:
+    return (
+        f"⚠️ 公司公告·投资者问答晚间摘要未生成（{today}）\n"
+        f"今日 {today} 没有新的 irm_qa_analysis 摘要，最新仍为 {latest_date}。\n"
+        "请检查 irm_qa_summary 任务（LLM 解析失败 / 额度不足 / 未入队）。"
+    )
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--slot", choices=["morning", "evening"], default="evening")
@@ -163,6 +198,37 @@ def main() -> None:
         logger.info("irm_qa_digest: no analysis data")
         client.close()
         return
+
+    now = datetime.now()
+    today = now.strftime("%Y%m%d")
+    if not args.date and summary_missing_for_evening(
+        date, today, slot=args.slot,
+        is_trading_day=_is_trading_day(client[settings.data_db], now),
+    ):
+        alert = build_missing_summary_alert(date, today)
+        logger.warning("irm_qa_digest %s %s: no summary for today (latest %s)", args.slot, today, date)
+        if args.dry_run:
+            print(alert)
+            client.close()
+            return
+        status = send_feishu_webhook(alert)
+        if status:
+            logger.warning("Feishu missing-summary alert not sent: %s; falling back to DingTalk", status)
+            status = send_dingtalk(alert)
+        if status:
+            logger.warning("DingTalk missing-summary alert not sent: %s", status)
+        try:
+            record_ingestion_run(
+                settings,
+                f"irm_qa_digest_{args.slot}",
+                today,
+                status="failed",
+                error=f"missing irm_qa_analysis for {today} (latest {date})",
+                records_changed=0,
+                slot=args.slot,
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("record_ingestion_run failed: %s", exc)
 
     if not args.force and already_sent(settings, args.slot, date):
         logger.info("irm_qa_digest %s %s already sent; use --force to resend", args.slot, date)

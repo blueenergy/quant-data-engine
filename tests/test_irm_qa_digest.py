@@ -1,4 +1,8 @@
-from quant_data_engine.tasks.run_irm_qa_digest import build_message
+from quant_data_engine.tasks.run_irm_qa_digest import (
+    build_message,
+    build_missing_summary_alert,
+    summary_missing_for_evening,
+)
 
 DOCS = [
     {
@@ -37,3 +41,25 @@ def test_digest_dry_message_has_no_empty_sections():
     assert "持仓 / 自选" not in message
     assert "市场问答 Top" in message
     assert "四川美丰" in message
+
+
+def test_missing_summary_alert_only_on_evening_trading_days():
+    assert summary_missing_for_evening(
+        "20261217", "20261218", slot="evening", is_trading_day=True
+    ) is True
+    assert summary_missing_for_evening(
+        "20261218", "20261218", slot="evening", is_trading_day=True
+    ) is False
+    assert summary_missing_for_evening(
+        "20261217", "20261218", slot="evening", is_trading_day=False
+    ) is False
+    assert summary_missing_for_evening(
+        "20261217", "20261218", slot="morning", is_trading_day=True
+    ) is False
+
+
+def test_missing_summary_alert_keeps_feishu_keyword():
+    alert = build_missing_summary_alert("20261217", "20261218")
+    assert "公告" in alert  # Feishu custom-bot keyword
+    assert "20261218" in alert
+    assert "20261217" in alert
