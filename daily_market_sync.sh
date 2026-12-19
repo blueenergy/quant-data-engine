@@ -365,6 +365,19 @@ run_financial_sync() {
     fi
 }
 
+run_dividend_sync() {
+    # 分红送股增量：按公告日/除权日回看 7 天，全市场走 dividend_vip；
+    # 与财报披露窗口无关，每个交易日都跑。
+    log_msg "开始执行分红送股增量同步任务..."
+    check_and_install_package
+    cd "$SCRIPT_DIR" && python -m quant_data_engine.tasks.run_dividend_sync --recent-days 7 2>&1 | tee -a ${LOG_DIR}/dividend_${DATE}.log
+    if [ ${PIPESTATUS[0]} -eq 0 ]; then
+        log_msg "分红送股增量同步任务执行成功！"
+    else
+        log_msg "分红送股增量同步任务执行失败！查看日志：${LOG_DIR}/dividend_${DATE}.log"
+    fi
+}
+
 # ==================== 任务6：18:30 资金流数据同步 ====================
 run_moneyflow_sync() {
     log_msg "开始执行资金流数据同步任务..."
@@ -1016,6 +1029,10 @@ case "$1" in
         ;;
     financial)
         run_financial_sync
+        run_dividend_sync
+        ;;
+    dividend)
+        run_dividend_sync
         ;;
     moneyflow)
         run_moneyflow_sync
@@ -1186,6 +1203,8 @@ case "$1" in
         sleep 60
         run_financial_sync
         sleep 60
+        run_dividend_sync
+        sleep 60
         run_moneyflow_sync
         ;;
     *)
@@ -1210,6 +1229,7 @@ case "$1" in
         echo "  etf       - 执行ETF日线数据同步任务"
         echo "  etf_share_size - 执行 Tushare etf_share_size -> Mongo etf_share_size（建议 19 点后）"
         echo "  financial - 执行财务数据同步任务"
+        echo "  dividend - 分红送股增量同步（dividend_vip，回看 7 天）"
         echo "  moneyflow - 执行资金流数据同步任务"
         echo "  nineturn  - 执行神奇九转（stk_nineturn）同步任务"
         echo "  earnings  - 执行业绩数据同步任务"

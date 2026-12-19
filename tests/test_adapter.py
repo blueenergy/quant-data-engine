@@ -233,3 +233,46 @@ def test_fetch_fina_mainbz_full_market_uses_vip_offset_pages():
     assert all(c["period"] == "20251231" and c["type"] == "D" for c in pro.calls)
     assert len(df) == 5
     assert set(df["bz_type"]) == {"D"}
+
+
+def test_fetch_dividend_full_market_uses_vip_ann_date_pages():
+    from quant_data_engine.adapters.stock_adapter import StockAdapter
+
+    class DividendVipPro:
+        def __init__(self):
+            self.calls = []
+
+        def dividend_vip(self, **kw):
+            self.calls.append(dict(kw))
+            offset = int(kw["offset"])
+            rows = [
+                {
+                    "ts_code": f"{offset + i:06d}.SZ",
+                    "ann_date": kw.get("ann_date"),
+                    "cash_div_tax": 1.0,
+                }
+                for i in range(2 if offset < 2 else 1)
+            ]
+            return pd.DataFrame(rows)
+
+    class _NoWait:
+        def wait(self):
+            pass
+
+    pro = DividendVipPro()
+    adapter = StockAdapter.__new__(StockAdapter)
+    adapter.enabled = True
+    adapter._pro = pro
+    adapter._max_retries = 0
+    adapter._rl = _NoWait()
+    adapter._FINANCIAL_VIP_PAGE_SIZE = 2
+
+    df = adapter.fetch_dividend(ann_date="20250401")
+
+    assert [int(c["offset"]) for c in pro.calls] == [0, 2]
+    assert all(c["ann_date"] == "20250401" for c in pro.calls)
+    assert "base_share" in pro.calls[0]["fields"]
+    assert len(df) == 3
+
+    with pytest.raises(ValueError):
+        adapter.fetch_dividend()

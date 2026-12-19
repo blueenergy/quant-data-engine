@@ -570,6 +570,12 @@ class StockAdapter:
             fields=_fina_indicator_core_fields(),
         )
 
+    _DIVIDEND_FIELDS = (
+        "ts_code,end_date,ann_date,div_proc,stk_div,stk_bo_rate,stk_co_rate,"
+        "cash_div,cash_div_tax,record_date,ex_date,pay_date,div_listdate,"
+        "imp_ann_date,base_date,base_share"
+    )
+
     def fetch_dividend(
         self,
         ts_code: str = "",
@@ -578,19 +584,29 @@ class StockAdapter:
         ex_date: Optional[str] = None,
         imp_ann_date: Optional[str] = None,
     ) -> pd.DataFrame:
-        """Fetch dividend and bonus share records from Tushare ``dividend``."""
+        """Fetch dividend and bonus share records from Tushare.
+
+        Per-stock calls use ``dividend``. When ``ts_code`` is omitted, a date
+        filter (``ann_date`` / ``record_date`` / ``ex_date`` / ``imp_ann_date``)
+        is required and ``dividend_vip`` is paged by offset; Tushare caps
+        unfiltered ``dividend_vip`` scans at offset 100000, so a plain
+        full-market scan is rejected rather than silently truncated.
+        """
         params = self._drop_empty_str_params(
             ts_code=ts_code,
             ann_date=ann_date,
             record_date=record_date,
             ex_date=ex_date,
             imp_ann_date=imp_ann_date,
-            fields=(
-                "ts_code,end_date,ann_date,div_proc,stk_div,stk_bo_rate,stk_co_rate,"
-                "cash_div,cash_div_tax,record_date,ex_date,pay_date,div_listdate,"
-                "imp_ann_date,base_date,base_share"
-            ),
+            fields=self._DIVIDEND_FIELDS,
         )
+        if not ts_code:
+            if not any((ann_date, record_date, ex_date, imp_ann_date)):
+                raise ValueError(
+                    "fetch_dividend requires ts_code or a date filter "
+                    "(ann_date/record_date/ex_date/imp_ann_date)"
+                )
+            return self._fetch_financial_vip_paged("dividend_vip", **params)
         return self._retry_call(self._pro.dividend, **params)  # type: ignore[attr-defined]
 
     _MAINBZ_FIELDS = "ts_code,end_date,bz_item,bz_sales,bz_profit,bz_cost,curr_type,update_flag"
