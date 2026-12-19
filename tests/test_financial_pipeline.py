@@ -185,17 +185,29 @@ def test_mainbz_one_breakdown_failure_keeps_others():
     assert any("mainbz[D]" in issue for issue in result["results"][0].issues)
 
 
-def test_mainbz_full_market_period_is_unsupported():
+def test_mainbz_full_market_period_uses_vip_for_three_breakdowns():
     adapter = FakeAdapter(
-        income=pd.DataFrame({"ts_code": ["000001.SZ"], "end_date": ["20240930"]}),
+        mainbz=pd.DataFrame(
+            {
+                "ts_code": ["000001.SZ", "600000.SH"],
+                "end_date": ["20251231", "20251231"],
+                "bz_item": ["A", "B"],
+                "bz_sales": [100.0, 200.0],
+            }
+        ),
     )
     repo = FakeRepo()
     pipe = FinancialPipeline(adapter, repo)
 
-    result = pipe.run_full_market_by_period("20240930", data_types=["income", "mainbz"])
+    result = pipe.run_full_market_by_period("20251231", data_types=["mainbz"])
 
-    assert result["mainbz_records"] == 0
-    assert any("mainbz" in issue for issue in result["results"][0].issues)
+    assert adapter.mainbz_calls == ["P", "D", "I"]
+    assert result["mainbz_records"] == 6
+    assert result["income_records"] == 0
+    assert result["success"] == 1
+    assert sorted(result["affected_ts_codes"]) == ["000001.SZ", "600000.SH"]
+    assert repo.counts["mainbz"] == 6
+    assert result["results"][0].mainbz_count == 6
 
 
 def test_dividend_data_type_is_explicit():

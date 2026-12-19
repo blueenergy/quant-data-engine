@@ -192,3 +192,44 @@ def test_fetch_cn_pmi_passes_explicit_lowercase_fields():
 
     assert pro.kw["fields"] == "month,pmi010000,pmi020000,pmi020100"
     assert list(df.columns) == ["month", "pmi010000", "pmi020100"]
+
+
+def test_fetch_fina_mainbz_full_market_uses_vip_offset_pages():
+    from quant_data_engine.adapters.stock_adapter import StockAdapter
+
+    class MainbzVipPro:
+        def __init__(self):
+            self.calls = []
+
+        def fina_mainbz_vip(self, **kw):
+            self.calls.append(dict(kw))
+            offset = int(kw["offset"])
+            rows = [
+                {
+                    "ts_code": f"{offset + i:06d}.SZ",
+                    "end_date": "20251231",
+                    "bz_item": f"分部{i}",
+                    "bz_sales": 100.0,
+                }
+                for i in range(2 if offset < 4 else 1)
+            ]
+            return pd.DataFrame(rows)
+
+    class _NoWait:
+        def wait(self):
+            pass
+
+    pro = MainbzVipPro()
+    adapter = StockAdapter.__new__(StockAdapter)
+    adapter.enabled = True
+    adapter._pro = pro
+    adapter._max_retries = 0
+    adapter._rl = _NoWait()
+    adapter._FINANCIAL_VIP_PAGE_SIZE = 2
+
+    df = adapter.fetch_fina_mainbz(period="20251231", bz_type="D")
+
+    assert [int(c["offset"]) for c in pro.calls] == [0, 2, 4]
+    assert all(c["period"] == "20251231" and c["type"] == "D" for c in pro.calls)
+    assert len(df) == 5
+    assert set(df["bz_type"]) == {"D"}

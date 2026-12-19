@@ -353,7 +353,8 @@ run_financial_sync() {
         fi
     fi
     if [ -n "${period}" ]; then
-        cd "$SCRIPT_DIR" && python -m quant_data_engine.tasks.run_financial_sync --all --period "${period}" 2>&1 | tee -a ${LOG_DIR}/financial_${DATE}.log
+        # mainbz（主营构成）与财报同周期滚动；全市场走 fina_mainbz_vip 分页，幂等 upsert。
+        cd "$SCRIPT_DIR" && python -m quant_data_engine.tasks.run_financial_sync --all --period "${period}" --data-types income,balance,cashflow,financial_indicator,mainbz 2>&1 | tee -a ${LOG_DIR}/financial_${DATE}.log
     else
         cd "$SCRIPT_DIR" && python -m quant_data_engine.tasks.run_financial_sync --recent-ipo 30 --test --data-types financial_indicator 2>&1 | tee -a ${LOG_DIR}/financial_${DATE}.log
     fi

@@ -28,8 +28,11 @@ Usage:
   # Sync dividend records for DDM validation
   python -m quant_data_engine.tasks.run_financial_sync --codes 000001.SZ --data-types dividend
 
-  # Sync main business composition (按产品/地区/行业; per-stock only, not full-market period mode)
+  # Sync main business composition (按产品/地区/行业)
+  # Per-stock:
   python -m quant_data_engine.tasks.run_financial_sync --codes 000001.SZ --data-types mainbz
+  # Full-market for one report period (uses fina_mainbz_vip, offset-paged):
+  python -m quant_data_engine.tasks.run_financial_sync --all --period 20251231 --data-types mainbz
 
   # After upgrading: one-time set report_type=1 on legacy rows, then backfill type 2
   python -m quant_data_engine.tools.migrate_financial_report_type_key
@@ -79,7 +82,8 @@ def parse_args():
     # Data types
     p.add_argument("--data-types", type=str,
                    help="Comma-separated data types: income,balance,cashflow,financial_indicator,dividend,mainbz "
-                        "(default: income,balance,cashflow,financial_indicator). dividend/mainbz are per-stock only.")
+                        "(default: income,balance,cashflow,financial_indicator). dividend is per-stock only; "
+                        "mainbz supports both per-stock and --all --period (fina_mainbz_vip).")
     
     # Options
     p.add_argument("--test", action="store_true", help="Test mode: only sync first 10 stocks")

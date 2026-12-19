@@ -54,7 +54,7 @@ class FinancialPipeline:
         p = period.replace("-", "")[:8]
         issues: List[str] = []
         income_count = balance_count = cashflow_count = indicator_count = 0
-        dividend_count = 0
+        dividend_count = mainbz_count = 0
         income_rt1 = income_rt2 = cashflow_rt1 = cashflow_rt2 = 0
         ts_union: Set[str] = set()
 
@@ -130,7 +130,18 @@ class FinancialPipeline:
         if "dividend" in data_types:
             issues.append("dividend: full-market period mode is unsupported; use --codes/--all without --period")
         if "mainbz" in data_types:
-            issues.append("mainbz: full-market period mode is unsupported; use --codes/--all without --period")
+            # 每个维度独立 try：某维度异常时仍保留其它维度已抓取的数据。
+            for bz_type in self.MAINBZ_TYPES:
+                try:
+                    df_mainbz = self.adapter.fetch_fina_mainbz(
+                        period=p,
+                        bz_type=bz_type,
+                    )
+                    if df_mainbz is not None and not df_mainbz.empty:
+                        mainbz_count += self.repository.upsert_mainbz(df=df_mainbz)
+                        _collect_ts(df_mainbz)
+                except Exception as e:
+                    issues.append(f"mainbz[{bz_type}]: {e}")
 
         n_stocks = len(ts_union)
         ok = not issues
@@ -141,6 +152,7 @@ class FinancialPipeline:
             cashflow_count=cashflow_count,
             indicator_count=indicator_count,
             dividend_count=dividend_count,
+            mainbz_count=mainbz_count,
             issues=issues,
         )
         return {
@@ -156,7 +168,7 @@ class FinancialPipeline:
             "cashflow_type2": cashflow_rt2,
             "indicator_records": indicator_count,
             "dividend_records": dividend_count,
-            "mainbz_records": 0,
+            "mainbz_records": mainbz_count,
             "affected_ts_codes": sorted(ts_union),
             "results": [result_row],
             "mode": "full_market_by_period",

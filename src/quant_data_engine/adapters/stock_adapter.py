@@ -593,6 +593,8 @@ class StockAdapter:
         )
         return self._retry_call(self._pro.dividend, **params)  # type: ignore[attr-defined]
 
+    _MAINBZ_FIELDS = "ts_code,end_date,bz_item,bz_sales,bz_profit,bz_cost,curr_type,update_flag"
+
     def fetch_fina_mainbz(
         self,
         ts_code: str = "",
@@ -601,21 +603,33 @@ class StockAdapter:
         end_date: Optional[str] = None,
         bz_type: str = "P",
     ) -> pd.DataFrame:
-        """Fetch main business composition from Tushare ``fina_mainbz``.
+        """Fetch main business composition from Tushare.
 
         ``bz_type`` maps to Tushare's ``type`` param: P=按产品, D=按地区, I=按行业.
         Tushare returns ``type`` as a query filter only (not a result column), so we
         attach ``bz_type`` to each row to keep the breakdown dimension queryable.
+
+        When ``ts_code`` is empty and ``period`` is given, uses the full-market
+        ``fina_mainbz_vip`` endpoint with offset pagination (requires VIP points);
+        otherwise uses the per-stock ``fina_mainbz`` endpoint.
         """
-        params = self._drop_empty_str_params(
-            ts_code=ts_code,
-            period=period,
-            start_date=start_date,
-            end_date=end_date,
-            type=bz_type,
-            fields="ts_code,end_date,bz_item,bz_sales,bz_profit,bz_cost,curr_type,update_flag",
-        )
-        df = self._retry_call(self._pro.fina_mainbz, **params)  # type: ignore[attr-defined]
+        if not ts_code and period:
+            df = self._fetch_financial_vip_paged(
+                "fina_mainbz_vip",
+                period=period,
+                type=bz_type,
+                fields=self._MAINBZ_FIELDS,
+            )
+        else:
+            params = self._drop_empty_str_params(
+                ts_code=ts_code,
+                period=period,
+                start_date=start_date,
+                end_date=end_date,
+                type=bz_type,
+                fields=self._MAINBZ_FIELDS,
+            )
+            df = self._retry_call(self._pro.fina_mainbz, **params)  # type: ignore[attr-defined]
         if df is not None and not df.empty:
             df = df.copy()
             df["bz_type"] = bz_type
