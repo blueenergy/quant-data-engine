@@ -80,6 +80,11 @@
 #     只读实时快照，不碰 bridge 信箱。
 */2 9-15 * * 1-5 /app/daily_market_sync.sh market_turnover_intraday
 
+# 0d2. 盘中实时市场广度（volume_price_realtime_latest -> market_breadth_intraday）
+#     筛股口径与日频 market_breadth_daily 一致（剔除 ST/退市/上市未满 250 交易日）；
+#     每分钟一条快照；任务自带交易时段检查，9:00-9:25 与收盘后自动跳过。
+* 9-15 * * 1-5 /app/daily_market_sync.sh market_breadth_intraday
+
 # 1. Tushare 日线就绪探测 - 15:00 起每 30 分钟一轮（单轮最多 25 分钟）
 #     为什么不是「15:10 跑一次、轮询 6h」：probe 是常驻轮询进程，容器被重建
 #     （auto_update 滚动）会把它杀掉 —— 2026-11-18 就这样整天没开门，dispatcher

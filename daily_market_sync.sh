@@ -687,6 +687,15 @@ run_market_turnover_intraday() {
     fi
 }
 
+# 每分钟跑一次，只记失败；筛股口径与日频 market_breadth_daily 一致。
+run_market_breadth_intraday() {
+    cd "$SCRIPT_DIR" && python -m quant_data_engine.tasks.run_market_breadth_intraday \
+        2>&1 | tee -a ${LOG_DIR}/market_breadth_intraday_${DATE}.log
+    if [ ${PIPESTATUS[0]} -ne 0 ]; then
+        log_msg "盘中实时市场广度聚合失败！查看日志：${LOG_DIR}/market_breadth_intraday_${DATE}.log"
+    fi
+}
+
 run_regime_scan() {
     log_msg "开始执行A股广度与估值扫描（MCL/兴登堡/CAPE）..."
     check_and_install_package
@@ -1130,6 +1139,9 @@ case "$1" in
     market_turnover_intraday)
         run_market_turnover_intraday
         ;;
+    market_breadth_intraday)
+        run_market_breadth_intraday
+        ;;
     regime_scan)
         run_regime_scan
         ;;
@@ -1257,6 +1269,7 @@ case "$1" in
         echo "  sentiment - 执行市场情绪（阴阳谱）分析任务"
         echo "  realtime_daily_k - 执行实时日K同步与实时日K阴阳谱任务"
         echo "  realtime_daily_k_compare - 对比实时日K快照与盘后Tushare日线"
+        echo "  market_breadth_intraday - 盘中实时市场广度（同 market_breadth_daily 筛股口径）"
         echo "  hotstock  - 执行热股数据同步任务（THS + DC）"
         echo "  mongodb_backup - 执行 MongoDB 夜间备份并上传到 TOS/S3"
         echo "  daily     - 执行所有日线数据同步任务（股票+指数+ETF）"
