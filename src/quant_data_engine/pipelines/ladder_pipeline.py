@@ -435,6 +435,7 @@ class LadderPipeline:
             
         saved_count = 0
         sector_counts = defaultdict(int)
+        current_symbols = {stock["symbol"] for stock in stocks}
         for stock in stocks:
             try:
                 sectors = []
@@ -447,9 +448,9 @@ class LadderPipeline:
                     else:
                         # Use EastMoney web API
                         sectors = EastMoneyAPI.get_stock_sectors(stock["symbol"])
-                
+
                 primary_sector = sectors[0] if sectors else stock.get("limit_reason", "其他")
-                
+
                 doc = {
                     "date": date,
                     "symbol": stock["symbol"],
@@ -463,6 +464,7 @@ class LadderPipeline:
                     "sectors": sectors,
                     "primary_sector": primary_sector,
                     "status": "limit_down",
+                    "limit_down_status": "sealed",
                     "data_source": source,
                     "updated_at": datetime.now()
                 }
@@ -471,6 +473,16 @@ class LadderPipeline:
                     sector_counts[primary_sector] += 1
             except Exception as e:
                 logger.error(f"Failed to save limit-down {stock['symbol']}: {e}")
+
+        # 盘中跌停打开后会从最新池子里消失；像涨停的 broken 一样标记旧记录，
+        # 避免 daily_limit_down 留下“曾经跌停”的脏数据（网页/情绪统计会偏大）。
+        broken_count = 0
+        for db_stock in self.repository.get_daily_limit_down(date):
+            if db_stock["symbol"] not in current_symbols and db_stock.get("status") != "broken":
+                if self.repository.mark_limit_down_as_broken(date, db_stock["symbol"]):
+                    broken_count += 1
+        if broken_count:
+            logger.info(f"Marked {broken_count} stocks as opened limit-down")
 
         # Basic aggregation for limit-down
         self.repository.save_limit_down_ladder({

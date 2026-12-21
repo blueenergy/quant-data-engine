@@ -159,6 +159,28 @@ class LadderRepository:
             print(f"Error saving limit-down ladder: {e}")
             return False
 
+    def get_daily_limit_down(self, date: str) -> List[Dict]:
+        """Get all limit-down stock records saved for a date."""
+        return list(self.daily_limit_down.find({"date": date}))
+
+    def mark_limit_down_as_broken(self, date: str, symbol: str) -> bool:
+        """Mark a limit-down record as opened (no longer in the latest pool)."""
+        try:
+            self.daily_limit_down.update_one(
+                {"date": date, "symbol": symbol},
+                {
+                    "$set": {
+                        "status": "broken",
+                        "limit_down_status": "open",
+                        "updated_at": datetime.now(),
+                    }
+                }
+            )
+            return True
+        except Exception as e:
+            print(f"Error marking limit-down {symbol} as broken: {e}")
+            return False
+
     def count_by_date(self, date: str) -> int:
         """Count limit-up stocks for a date."""
         return self.daily_limit_up.count_documents({"date": date})
