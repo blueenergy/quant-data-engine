@@ -64,6 +64,29 @@ def _sector_summary(stocks: List[dict]) -> List[dict]:
     )
 
 
+def _role_summary(analysis: Any) -> Optional[Dict[str, Any]]:
+    """Keep only role-relevant analysis fields to bound payload size."""
+    if not isinstance(analysis, dict):
+        return None
+    keys = (
+        "tag",
+        "sector_role",
+        "leader_name",
+        "leader_symbol",
+        "leader_basis",
+        "core_name",
+        "core_symbol",
+        "core_basis",
+        "follow_basis",
+    )
+    summary = {
+        key: analysis.get(key)
+        for key in keys
+        if analysis.get(key) not in (None, "")
+    }
+    return summary or None
+
+
 def _stock_row(s: dict) -> dict:
     """精简单只股票字段，避免 payload 过大。"""
     return {
@@ -76,8 +99,11 @@ def _stock_row(s: dict) -> dict:
         "seal_amount": s.get("seal_amount"),
         "primary_sector": s.get("primary_sector"),
         "limit_up_time": s.get("limit_up_time"),
+        "turnover_ratio": s.get("turnover_ratio"),
         "pct_chg": s.get("pct_chg"),
         "up_stat": s.get("up_stat"),
+        "limit_reason": s.get("limit_reason"),
+        "analysis": _role_summary(s.get("analysis")),
     }
 
 
