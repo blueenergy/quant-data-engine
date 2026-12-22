@@ -98,6 +98,31 @@ OTHER_LIMIT = 6
 COLLECTION_NAME = "international_news_cache"
 TTL_HOURS = 48
 
+# Google Translate has no domain context and renders "agent(s)" in AI
+# headlines as 特工/代理. Normalize those terms when the source headline is
+# about AI agents; leave unrelated uses (e.g. immigration agent) untouched.
+_AI_AGENT_SOURCE_RE = re.compile(r"\b(?:agents?|agentic)\b", re.IGNORECASE)
+_AI_CONTEXT_RE = re.compile(
+    r"\b(?:ai|artificial intelligence|agentic|openai|anthropic|llm|chatbots?)\b",
+    re.IGNORECASE,
+)
+
+
+def _postprocess_translation(source: str, translated: str) -> str:
+    """Apply source-aware terminology fixes to a machine translation."""
+    if not translated:
+        return translated
+    if not (_AI_AGENT_SOURCE_RE.search(source) and _AI_CONTEXT_RE.search(source)):
+        return translated
+    text = translated
+    for phrase in ("人工智能特工", "人工智能代理", "人工智能智能体",
+                   "AI特工", "AI代理"):
+        text = text.replace(phrase, "AI 智能体")
+    text = re.sub(r"(?<=[一-鿿])(?=AI 智能体)", " ", text)
+    text = text.replace("特工", "智能体")
+    text = re.sub(r"代理(?!服务器)", "智能体", text)
+    return text
+
 
 class HeadlineTranslator:
     """
@@ -149,6 +174,7 @@ class HeadlineTranslator:
             return self._cache[source]
         try:
             translated = self._translate_google_free(source)
+            translated = _postprocess_translation(source, translated)
             if translated and translated != source:
                 self._cache[source] = translated
                 return translated
