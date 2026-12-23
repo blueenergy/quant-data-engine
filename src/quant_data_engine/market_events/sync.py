@@ -13,6 +13,7 @@ from quant_data_engine.market_events.adapters import (
     fetch_cn_gsrl,
     fetch_cn_report,
     fetch_cn_unlock,
+    fetch_futures_listings,
     fetch_macro_baidu_with_status,
     fetch_macro_ws_with_status,
     fetch_seed_events,
@@ -60,6 +61,12 @@ def run_sync_cycle(
     raw_events.extend(fetch_cn_report(cfg, window_start, window_end))
     raw_events.extend(fetch_cn_unlock(cfg, window_start, window_end))
     raw_events.extend(fetch_cn_gsrl(cfg, dates))
+    try:
+        raw_events.extend(
+            fetch_futures_listings(lookahead_days=cfg.lookahead_days, now=now)
+        )
+    except Exception as exc:
+        logger.warning("[MarketEventsSync] futures listing adapter failed: %s", exc)
     raw_events.extend(fetch_seed_events())
 
     docs: List[Dict[str, Any]] = []
