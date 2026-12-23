@@ -313,6 +313,11 @@ def main() -> None:
     parser.add_argument("--loop", action="store_true", help="Run continuously during trading hours")
     parser.add_argument("--interval", type=int, default=int(os.getenv("CONCEPT_SYNC_INTERVAL", "60")))
     parser.add_argument("--max-new-symbols", type=int, default=30)
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help="Allow --once outside trading hours (writes a snapshot labelled today)",
+    )
     args = parser.parse_args()
 
     settings = get_settings()
@@ -358,6 +363,14 @@ def main() -> None:
                 failures = 0
             time.sleep(delay)
         return
+
+    if not args.force and not _is_trading_time():
+        # Outside trading hours Eastmoney returns the previous session's close;
+        # writing it under today's date would mislabel stale data as intraday.
+        logger.error(
+            "Refusing concept snapshot outside trading hours (use --force to override)"
+        )
+        raise SystemExit(2)
 
     stats = sync_once(
         db,
