@@ -130,6 +130,12 @@ if [ "$DEPLOY_MODE" = "domestic" ] || [ "$DEPLOY_MODE" = "full" ]; then
     python -m quant_data_engine.tasks.run_ladder_sync --loop --interval ${INTERVAL} &
     LADDER_PID=$!
 
+    # 2b. Eastmoney concept intraday sync loop (boards + limit-up stock -> concepts)
+    CONCEPT_INTERVAL=${CONCEPT_SYNC_INTERVAL:-60}
+    echo "[Entrypoint] Starting Concept Intraday Sync Loop (${CONCEPT_INTERVAL}s)..."
+    python -m quant_data_engine.tasks.run_concept_intraday_sync --loop --interval "${CONCEPT_INTERVAL}" &
+    CONCEPT_PID=$!
+
     # 3. Industry Sync Loop
     INDUSTRY_INTERVAL=${INDUSTRY_SYNC_INTERVAL:-3600}
     echo "[Entrypoint] Starting Industry Sync Loop (${INDUSTRY_INTERVAL}s)..."
@@ -155,6 +161,7 @@ if [ "$DEPLOY_MODE" = "domestic" ] || [ "$DEPLOY_MODE" = "full" ]; then
     MARKET_EVENTS_PID=$!
 else
     LADDER_PID=""
+    CONCEPT_PID=""
     INDUSTRY_PID=""
     WATCHLIST_EM_PID=""
     MARKET_EVENTS_PID=""
@@ -203,7 +210,7 @@ fi
 
 # ── Signal handling ────────────────────────────────────────────────────────
 echo "[Entrypoint] All services started (mode=${DEPLOY_MODE})."
-PIDS="${SUPERCRONIC_PID} ${LADDER_PID} ${INDUSTRY_PID} ${WATCHLIST_EM_PID} ${MARKET_EVENTS_PID} ${MARKET_PID} ${INTL_NEWS_PID} ${X_INFLUENCER_PID}"
+PIDS="${SUPERCRONIC_PID} ${LADDER_PID} ${CONCEPT_PID} ${INDUSTRY_PID} ${WATCHLIST_EM_PID} ${MARKET_EVENTS_PID} ${MARKET_PID} ${INTL_NEWS_PID} ${X_INFLUENCER_PID}"
 
 trap "kill ${PIDS} 2>/dev/null; exit 0" SIGINT SIGTERM
 

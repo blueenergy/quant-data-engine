@@ -121,8 +121,11 @@ def main_loop(args, pipeline, settings):
 
                 logger.info(f"🔄 Syncing data for {today}...")
                 
-                result = pipeline.run(today, fetch_sectors=not args.quick, source=args.source)
-                ld_result = pipeline.run_limit_down(today, fetch_sectors=not args.quick, source=args.source)
+                # Sector/concept membership is synced by run_concept_intraday_sync;
+                # skip per-stock sector fetching here so the ladder loop keeps its
+                # request rate low (and does not hit push2's burst throttle).
+                result = pipeline.run(today, fetch_sectors=False, source=args.source)
+                ld_result = pipeline.run_limit_down(today, fetch_sectors=False, source=args.source)
                 
                 logger.info(f"   Stocks: Up:{result.total_stocks} Down:{ld_result.total_stocks}, Sentiment: {result.sentiment_score}")
                 rc = int(result.saved_stocks or 0) + int(ld_result.saved_stocks or 0)
