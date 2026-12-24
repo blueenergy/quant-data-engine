@@ -49,6 +49,15 @@ CHILD_ERR = os.path.join(LOG_DIR, "qmt_quote_index_poller.err")
 
 if SRC not in sys.path:
     sys.path.insert(0, SRC)
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+
+if sys.platform == "win32":
+    # Same reason as the poller: the Windows host has no pandas/pytdx, only the
+    # bigqmt client and pymongo; register a bare package path module.
+    from _win_light_import import install as _install_light_import
+
+    _install_light_import(SRC)
 
 log = logging.getLogger("qmt_quote_supervisor")
 

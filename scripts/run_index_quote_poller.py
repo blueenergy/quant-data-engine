@@ -35,8 +35,17 @@ from pymongo import MongoClient, UpdateOne
 
 ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / "src"
-if str(SRC) not in sys.path:
-    sys.path.insert(0, str(SRC))
+HERE = Path(__file__).resolve().parent
+for _path in (str(SRC), str(HERE)):
+    if _path not in sys.path:
+        sys.path.insert(0, _path)
+
+if sys.platform == "win32":
+    # Windows-native run (same logon session as the QMT quote terminal) ships
+    # without pandas/pytdx; import the bigqmt client without the re-export wall.
+    from _win_light_import import install as _install_light_import
+
+    _install_light_import(SRC)
 
 from quant_data_engine.bridges.bigqmt import create_quote_rpc_client  # noqa: E402
 
