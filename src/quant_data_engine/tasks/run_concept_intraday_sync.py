@@ -103,16 +103,23 @@ def fetch_board_list(
     fs: str,
     *,
     session: Optional[requests.Session] = None,
-    sleep_s: float = 0.2,
+    sleep_s: float = 1.2,
+    retry_sleep_s: Optional[float] = None,
+    attempts: int = 3,
     max_pages: int = 20,
     timeout: float = 10.0,
 ) -> Optional[List[Dict[str, Any]]]:
     """Fetch all rows for a push2 board list.
 
-    Returns ``None`` on failure (so callers can keep the previous good
-    snapshot) rather than a partial list.
+    Eastmoney intermittently closes connections during trading hours when
+    requests are too close together; retry each page with a short pause and
+    keep the inter-page delay conservative.  Returns ``None`` only after all
+    retries for a page fail (so callers keep the previous good snapshot)
+    rather than returning a partial list.
     """
     sess = session or requests.Session()
+    if retry_sleep_s is None:
+        retry_sleep_s = 0.0 if sleep_s <= 0 else 2.5
     out: List[Dict[str, Any]] = []
     seen: Set[str] = set()
     total: Optional[int] = None
@@ -130,14 +137,27 @@ def fetch_board_list(
             "fields": BOARD_FIELDS,
             "_": int(time.time() * 1000),
         }
-        try:
-            resp = sess.get(BOARD_LIST_URL, params=params, headers=HEADERS, timeout=timeout)
-            resp.raise_for_status()
-            payload = resp.json()
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("[ConceptSync] board list failed fs=%s page=%d: %s", fs, page, exc)
-            return None
-        data = payload.get("data") if isinstance(payload, dict) else None
+        data = None
+        for attempt in range(1, attempts + 1):
+            try:
+                resp = sess.get(BOARD_LIST_URL, params=params, headers=HEADERS, timeout=timeout)
+                resp.raise_for_status()
+                payload = resp.json()
+                data = payload.get("data") if isinstance(payload, dict) else None
+                break
+            except Exception as exc:  # noqa: BLE001
+                if attempt >= attempts:
+                    logger.warning(
+                        "[ConceptSync] board list failed fs=%s page=%d attempt=%d/%d: %s",
+                        fs, page, attempt, attempts, exc,
+                    )
+                    return None
+                logger.info(
+                    "[ConceptSync] board list retry fs=%s page=%d attempt=%d: %s",
+                    fs, page, attempt, exc,
+                )
+                if retry_sleep_s > 0:
+                    time.sleep(retry_sleep_s * attempt)
         rows = _rows(data)
         if page == 1:
             total = int(_num((data or {}).get("total"), 0.0) or 0) or None
@@ -233,15 +253,26 @@ def sync_once(
     *,
     session: Optional[requests.Session] = None,
     max_new_symbols: int = 30,
-    request_sleep_s: float = 0.25,
+    request_sleep_s: float = 1.2,
+    retry_sleep_s: float = 0.0,
 ) -> Dict[str, Any]:
     """One sync pass.  Returns counters for logging/tests."""
     date = trade_date or datetime.now().strftime("%Y%m%d")
     _ensure_indexes(db)
     sess = session or requests.Session()
 
-    boards = fetch_board_list(CONCEPT_FS, session=sess, sleep_s=request_sleep_s)
-    industries = fetch_board_list(INDUSTRY_FS, session=sess, sleep_s=request_sleep_s)
+    boards = fetch_board_list(
+        CONCEPT_FS,
+        session=sess,
+        sleep_s=request_sleep_s,
+        retry_sleep_s=retry_sleep_s,
+    )
+    industries = fetch_board_list(
+        INDUSTRY_FS,
+        session=sess,
+        sleep_s=request_sleep_s,
+        retry_sleep_s=retry_sleep_s,
+    )
     stats: Dict[str, Any] = {
         "date": date,
         "boards": len(boards or []),
@@ -256,6 +287,16 @@ def sync_once(
         return stats
 
     now = datetime.now()
+    if industries is None:
+        prev = db["concept_board_intraday"].find_one(
+            {"date": date}, {"_id": 0, "industry_boards": 1}
+        )
+        industries = (prev or {}).get("industry_boards") or []
+        stats["industries"] = len(industries)
+        stats["industry_reused"] = bool(industries)
+    else:
+        stats["industries"] = len(industries)
+
     snapshot = {
         "date": date,
         "snapshot_at": now,
@@ -314,6 +355,16 @@ def main() -> None:
     parser.add_argument("--interval", type=int, default=int(os.getenv("CONCEPT_SYNC_INTERVAL", "60")))
     parser.add_argument("--max-new-symbols", type=int, default=30)
     parser.add_argument(
+        "--request-sleep",
+        type=float,
+        default=float(os.getenv("CONCEPT_REQUEST_SLEEP", "1.2")),
+    )
+    parser.add_argument(
+        "--retry-sleep",
+        type=float,
+        default=float(os.getenv("CONCEPT_RETRY_SLEEP", "2.5")),
+    )
+    parser.add_argument(
         "--force",
         action="store_true",
         help="Allow --once outside trading hours (writes a snapshot labelled today)",
@@ -344,7 +395,8 @@ def main() -> None:
                         db,
                         args.date,
                         max_new_symbols=args.max_new_symbols,
-                        request_sleep_s=0.25,
+                        request_sleep_s=args.request_sleep,
+                        retry_sleep_s=args.retry_sleep,
                     )
                     logger.info(
                         "[ConceptSync] %s boards=%d ind=%d new=%d fail=%d pending=%d",
@@ -357,7 +409,11 @@ def main() -> None:
                     logger.error("[ConceptSync] pass failed: %s", exc, exc_info=True)
                 # Back off after failures so a throttled IP can recover instead
                 # of being hammered once per interval.
-                delay = args.interval if failures == 0 else min(args.interval * (2 ** failures), 600)
+                delay = (
+                    args.interval
+                    if failures == 0
+                    else min(args.interval * (2 ** min(failures, 3)), 300)
+                )
             else:
                 delay = max(5, args.interval)
                 failures = 0
@@ -376,7 +432,8 @@ def main() -> None:
         db,
         args.date,
         max_new_symbols=args.max_new_symbols,
-        request_sleep_s=0.25,
+        request_sleep_s=args.request_sleep,
+        retry_sleep_s=args.retry_sleep,
     )
     logger.info("[ConceptSync] done %s", stats)
 
