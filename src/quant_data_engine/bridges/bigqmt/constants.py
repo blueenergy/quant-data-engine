@@ -13,7 +13,10 @@ DEFAULT_QUOTE_RPC_POLL_BATCH_SIZE = 200
 DEFAULT_QUOTE_RPC_HOST = "127.0.0.1"
 
 # Which wire the client speaks to the quote terminal. ``file`` is the zero-socket
-# mailbox used when the QMT client enforces the illegal-IP policy.
+# mailbox used when the QMT client enforces the illegal-IP policy. ``shm`` is
+# the SQL1 named shared-memory gateway; it only works from a process in the same
+# Windows logon session as the QMT client (WSL/containers cannot map it).
 QUOTE_RPC_TRANSPORT_ZMQ = "zmq"
 QUOTE_RPC_TRANSPORT_FILE = "file"
+QUOTE_RPC_TRANSPORT_SHM = "shm"
 DEFAULT_QUOTE_RPC_TRANSPORT = QUOTE_RPC_TRANSPORT_ZMQ

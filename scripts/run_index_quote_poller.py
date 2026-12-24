@@ -65,6 +65,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--loop", action="store_true", help="Run continuously")
     parser.add_argument("--dry-run", action="store_true", help="Print rows instead of writing")
     parser.add_argument("--mailbox", help="Override quote_rpc_file_mailbox")
+    parser.add_argument("--shm-tag", help="Override quote_rpc_shm_tag")
     parser.add_argument("--account-id", help="Override quote_account_id")
     parser.add_argument("--poll-interval", type=float, help="Seconds between get_ticks calls")
     parser.add_argument("--snapshot-interval", type=float, help="Seconds between Mongo snapshots")
@@ -114,7 +115,8 @@ def _quote_time(tick: Dict[str, Any]) -> Optional[str]:
     return None
 
 
-def _normalize(item: Dict[str, str], tick: Dict[str, Any], snapshot_time: str) -> Dict[str, Any]:
+def _normalize(item: Dict[str, str], tick: Dict[str, Any], snapshot_time: str,
+               source: str = "bigqmt_file_rpc") -> Dict[str, Any]:
     last = _to_float(tick.get("lastPrice"))
     pre_close = _to_float(tick.get("lastClose"))
     open_price = _to_float(tick.get("open"))
@@ -145,7 +147,7 @@ def _normalize(item: Dict[str, str], tick: Dict[str, Any], snapshot_time: str) -
         "amount": amount,
         "quote_epoch_ms": int(epoch) if epoch else None,
         "quote_time": _quote_time(tick),
-        "source": "bigqmt_file_rpc",
+        "source": source,
         "updated_at": datetime.now(timezone.utc),
     }
 
@@ -156,6 +158,7 @@ def _fetch_rows(
     *,
     timeout_seconds: float,
     snapshot_time: str,
+    source: str = "bigqmt_file_rpc",
 ) -> List[Dict[str, Any]]:
     codes = [item["ts_code"] for item in indices]
     ticks = client.get_ticks(codes, timeout_seconds=timeout_seconds)
@@ -166,7 +169,7 @@ def _fetch_rows(
         if not tick:
             missing.append(item["ts_code"])
             continue
-        rows.append(_normalize(item, tick, snapshot_time))
+        rows.append(_normalize(item, tick, snapshot_time, source=source))
     if missing:
         LOG.warning("missing ticks: %s", ",".join(missing))
     return rows
@@ -211,11 +214,14 @@ def main() -> None:
     snapshot_interval = float(args.snapshot_interval or config.get("snapshot_interval") or 120.0)
     timeout_seconds = float(config.get("quote_rpc_timeout_sec") or 15.0)
 
+    transport = str(config.get("quote_rpc_transport", "file") or "file").strip().lower()
+    source = "bigqmt_shm_rpc" if transport == "shm" else "bigqmt_file_rpc"
     client = create_quote_rpc_client(
-        transport=config.get("quote_rpc_transport", "file"),
+        transport=transport,
         connect_address=config.get("quote_rpc_connect_address", ""),
         account_id=args.account_id or config.get("quote_account_id", ""),
         file_mailbox=args.mailbox or config.get("quote_rpc_file_mailbox", ""),
+        shm_tag=args.shm_tag or config.get("quote_rpc_shm_tag", ""),
     )
 
     mongo_uri = args.mongo_uri or os.environ.get("MONGO_URI", "mongodb://localhost:27017")
@@ -224,16 +230,18 @@ def main() -> None:
     _ensure_indexes(collection)
 
     LOG.info(
-        "index quote poller ready: %d indices, poll=%ss, snapshot=%ss, mailbox=%s",
+        "index quote poller ready: %d indices, poll=%ss, snapshot=%ss, transport=%s source=%s",
         len(indices),
         poll_interval,
         snapshot_interval,
         getattr(client, "connect_address", ""),
+        source,
     )
 
     if args.once:
         snapshot_time = datetime.now().strftime("%Y%m%d%H%M")
-        rows = _fetch_rows(client, indices, timeout_seconds=timeout_seconds, snapshot_time=snapshot_time)
+        rows = _fetch_rows(client, indices, timeout_seconds=timeout_seconds,
+                           snapshot_time=snapshot_time, source=source)
         if args.dry_run:
             print(json.dumps(rows, ensure_ascii=False, indent=2, default=str))
             return
@@ -248,16 +256,25 @@ def main() -> None:
             continue
         try:
             snapshot_time = now.strftime("%Y%m%d%H%M")
-            rows = _fetch_rows(client, indices, timeout_seconds=timeout_seconds, snapshot_time=snapshot_time)
+            rows = _fetch_rows(client, indices, timeout_seconds=timeout_seconds,
+                               snapshot_time=snapshot_time, source=source)
             if rows and _should_snapshot(now, snapshot_interval):
-                written = _write_rows(collection, rows)
-                LOG.info(
-                    "snapshot %s: %d/%d indices, latest=%s",
-                    snapshot_time,
-                    written,
-                    len(indices),
-                    rows[0].get("pct_chg"),
-                )
+                if args.dry_run:
+                    LOG.info(
+                        "dry-run snapshot %s: %d indices rows=%s",
+                        snapshot_time,
+                        len(rows),
+                        json.dumps(rows, ensure_ascii=False, default=str),
+                    )
+                else:
+                    written = _write_rows(collection, rows)
+                    LOG.info(
+                        "snapshot %s: %d/%d indices, latest=%s",
+                        snapshot_time,
+                        written,
+                        len(indices),
+                        rows[0].get("pct_chg"),
+                    )
         except Exception as exc:  # noqa: BLE001 - a poll failure must not kill the loop
             LOG.warning("poll failed: %s", exc)
         time.sleep(poll_interval)

@@ -10,6 +10,7 @@ from .constants import (
     DEFAULT_QUOTE_RPC_TRANSPORT,
     DEFAULT_ZMQ_BASE_PORT,
     QUOTE_RPC_TRANSPORT_FILE,
+    QUOTE_RPC_TRANSPORT_SHM,
     QUOTE_RPC_TRANSPORT_ZMQ,
     SHADOW_COLLECTION,
     SOURCE_MODE_BIGQMT_FULL_MARKET,
@@ -17,6 +18,7 @@ from .constants import (
     TICK_SOURCE_MINIQMT,
 )
 from .file_rpc_client import BigQmtFileRpcClient
+from .shm_rpc_client import BigQmtShmRpcClient
 from .rpc_client_factory import (
     QUOTE_RPC_TRANSPORTS,
     create_quote_rpc_client,
@@ -46,11 +48,13 @@ __all__ = [
     "BigQmtFileRpcClient",
     "BigQmtRpcKlineSource",
     "BigQmtRpcTickSource",
+    "BigQmtShmRpcClient",
     "BigQmtZmqRpcClient",
     "MongoTradeCalendarChecker",
     "PollStats",
     "QUOTE_RPC_TRANSPORTS",
     "QUOTE_RPC_TRANSPORT_FILE",
+    "QUOTE_RPC_TRANSPORT_SHM",
     "QUOTE_RPC_TRANSPORT_ZMQ",
     "RpcTransportError",
     "RpcTransportTimeout",
