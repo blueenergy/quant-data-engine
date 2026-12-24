@@ -43,7 +43,9 @@ logger = logging.getLogger(__name__)
 
 BOARD_LIST_URL = "https://push2.eastmoney.com/api/qt/clist/get"
 STOCK_BOARDS_URL = "https://push2.eastmoney.com/api/qt/slist/get"
+ULIST_URL = "https://push2.eastmoney.com/api/qt/ulist.np/get"
 PUSH2_UT = "bd1d9ddb04089700cf9c27f6f7426281"
+CATALOG_COLLECTION = "concept_board_catalog"
 
 HEADERS = {
     "User-Agent": (
@@ -57,6 +59,7 @@ BOARD_FIELDS = "f2,f3,f8,f12,f14,f62,f104,f105,f128,f136,f140"
 CONCEPT_FS = "m:90+t:3+f:!50"
 INDUSTRY_FS = "m:90+t:2+f:!50"
 PAGE_SIZE = 100
+QUOTE_BATCH_SIZE = 50
 
 
 def _num(value: Any, default: Optional[float] = None) -> Optional[float]:
@@ -230,12 +233,242 @@ def fetch_stock_concepts(
     return parse_stock_board_rows(_rows(data), concept_codes)
 
 
+def _get_json(
+    session: requests.Session,
+    url: str,
+    params: Dict[str, Any],
+    *,
+    timeout: float = 10.0,
+    attempts: int = 3,
+    retry_sleep_s: float = 0.0,
+) -> Optional[Dict[str, Any]]:
+    for attempt in range(1, attempts + 1):
+        try:
+            resp = session.get(url, params=params, headers=HEADERS, timeout=timeout)
+            resp.raise_for_status()
+            return resp.json()
+        except Exception as exc:  # noqa: BLE001
+            if attempt >= attempts:
+                logger.warning(
+                    "[ConceptSync] request failed %s attempt=%d/%d: %s",
+                    url.rsplit("/", 1)[-1], attempt, attempts, exc,
+                )
+                return None
+            if retry_sleep_s > 0:
+                time.sleep(retry_sleep_s * attempt)
+    return None
+
+
+def _previous_open_day(db: Any, trade_date: str) -> Optional[str]:
+    try:
+        doc = db["trade_calendar"].find_one(
+            {"exchange": "SSE", "is_open": "1", "trade_date": {"$lt": trade_date}},
+            {"_id": 0, "trade_date": 1},
+            sort=[("trade_date", -1)],
+        )
+        if doc and doc.get("trade_date"):
+            return str(doc["trade_date"])
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[ConceptSync] trade_calendar lookup failed: %s", exc)
+    return None
+
+
+def _catalog_rows(df: Any) -> List[Dict[str, Any]]:
+    records = df.to_dict("records") if hasattr(df, "to_dict") else list(df or [])
+    out = []
+    for row in records:
+        ts_code = str(row.get("ts_code") or "").strip()
+        code = ts_code.split(".")[0]
+        name = str(row.get("name") or "").strip()
+        if not code or not name:
+            continue
+        item = {"code": code, "name": name}
+        if row.get("level"):
+            item["level"] = str(row["level"])
+        out.append(item)
+    return out
+
+
+def fetch_tushare_catalog(pro: Any, catalog_date: str) -> Optional[Dict[str, Any]]:
+    """Board catalog from Tushare (previous trade day; updated after close)."""
+    try:
+        concept_df = pro.dc_index(
+            trade_date=catalog_date, idx_type="概念板块", fields="ts_code,name"
+        )
+        industry_df = pro.dc_index(
+            trade_date=catalog_date, idx_type="行业板块", fields="ts_code,name,level"
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[ConceptSync] tushare dc_index failed: %s", exc)
+        return None
+    concepts = _catalog_rows(concept_df)
+    industries = _catalog_rows(industry_df)
+    if not concepts:
+        logger.warning("[ConceptSync] tushare dc_index empty for %s", catalog_date)
+        return None
+    return {
+        "catalog_date": catalog_date,
+        "concepts": concepts,
+        "industries": industries,
+    }
+
+
+def load_board_catalog(
+    db: Any,
+    trade_date: str,
+    *,
+    pro: Any = None,
+    session: Optional[requests.Session] = None,
+) -> Optional[Dict[str, Any]]:
+    """Return a daily-cached concept/industry catalog for ``trade_date``.
+
+    Tushare's board data is end-of-day only, so intraday we use the previous
+    trading day's catalog (new boards arrive with the next trading day).
+    """
+    try:
+        cached = db[CATALOG_COLLECTION].find_one(
+            {"catalog_date": {"$lte": trade_date}},
+            {"_id": 0},
+            sort=[("catalog_date", -1)],
+        )
+        if cached and cached.get("concepts"):
+            return cached
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[ConceptSync] catalog cache read failed: %s", exc)
+
+    prev_date = _previous_open_day(db, trade_date)
+    if not prev_date:
+        logger.warning("[ConceptSync] cannot determine previous open day")
+        return None
+    if pro is None:
+        pro = _build_pro()
+    if pro is None:
+        return None
+    catalog = fetch_tushare_catalog(pro, prev_date)
+    if not catalog:
+        return None
+    try:
+        db[CATALOG_COLLECTION].update_one(
+            {"catalog_date": catalog["catalog_date"]},
+            {"$set": {**catalog, "fetched_at": datetime.now(), "source": "tushare.dc_index"}},
+            upsert=True,
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[ConceptSync] catalog cache write failed: %s", exc)
+    return catalog
+
+
+def parse_tushare_member_rows(
+    rows: Iterable[Dict[str, Any]],
+    concept_codes: Set[str],
+    code_to_name: Dict[str, str],
+) -> List[Dict[str, str]]:
+    out: List[Dict[str, str]] = []
+    seen: Set[str] = set()
+    for row in rows:
+        raw_code = str(row.get("ts_code") or "").strip()
+        code = raw_code.split(".")[0]
+        if not code or code not in concept_codes or code in seen:
+            continue
+        seen.add(code)
+        out.append({"code": code, "name": code_to_name.get(code, "")})
+    return out
+
+
+def fetch_tushare_stock_concepts(
+    pro: Any,
+    member_date: str,
+    symbol: str,
+    concept_codes: Set[str],
+    code_to_name: Dict[str, str],
+) -> Optional[List[Dict[str, str]]]:
+    if pro is None:
+        return None
+    try:
+        df = pro.dc_member(trade_date=member_date, con_code=symbol)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[ConceptSync] dc_member failed %s: %s", symbol, exc)
+        return None
+    rows = df.to_dict("records") if hasattr(df, "to_dict") else list(df or [])
+    return parse_tushare_member_rows(rows, concept_codes, code_to_name)
+
+
+def fetch_board_quotes(
+    codes: Iterable[str],
+    *,
+    session: Optional[requests.Session] = None,
+    batch_size: int = QUOTE_BATCH_SIZE,
+    sleep_s: float = 1.2,
+    retry_sleep_s: float = 2.5,
+    attempts: int = 3,
+    timeout: float = 10.0,
+) -> Dict[str, Dict[str, Any]]:
+    """Batch realtime board quotes via ``ulist.np/get`` (hit concepts only)."""
+    sess = session or requests.Session()
+    ordered = sorted({str(c) for c in codes if c})
+    out: Dict[str, Dict[str, Any]] = {}
+    for start in range(0, len(ordered), batch_size):
+        batch = ordered[start:start + batch_size]
+        params = {
+            "fltt": "2",
+            "invt": "2",
+            "secids": ",".join(f"90.{code}" for code in batch),
+            "fields": BOARD_FIELDS,
+            "ut": PUSH2_UT,
+            "_": int(time.time() * 1000),
+        }
+        payload = _get_json(
+            sess, ULIST_URL, params,
+            timeout=timeout, attempts=attempts, retry_sleep_s=retry_sleep_s,
+        )
+        data = payload.get("data") if isinstance(payload, dict) else None
+        for raw in _rows(data):
+            row = parse_board_row(raw)
+            if row:
+                out[row["code"]] = row
+        if sleep_s > 0 and start + batch_size < len(ordered):
+            time.sleep(sleep_s)
+    return out
+
+
+def _empty_board(code: str, name: str) -> Dict[str, Any]:
+    return {
+        "code": code,
+        "name": name,
+        "pct_change": 0.0,
+        "net_amount": 0.0,
+        "up_num": 0,
+        "down_num": 0,
+        "leader_name": "",
+        "leader_code": "",
+        "leader_pct": None,
+        "quote_missing": True,
+    }
+
+
+def _build_pro() -> Any:
+    token = os.getenv("TUSHARE_TOKEN") or getattr(get_settings(), "tushare_token", None)
+    if not token:
+        logger.warning("[ConceptSync] no TUSHARE_TOKEN; static catalog unavailable")
+        return None
+    try:
+        import tushare as ts
+
+        return ts.pro_api(token)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[ConceptSync] tushare init failed: %s", exc)
+        return None
+
+
 def _ensure_indexes(db: Any) -> None:
     db["concept_board_intraday"].create_index(
         [("date", ASCENDING)], unique=True, name="concept_board_date"
     )
     db["concept_stock_map"].create_index(
         [("date", ASCENDING), ("symbol", ASCENDING)], unique=True, name="concept_stock_date_symbol"
+    )
+    db[CATALOG_COLLECTION].create_index(
+        [("catalog_date", ASCENDING)], unique=True, name="concept_catalog_date"
     )
 
 
@@ -255,61 +488,40 @@ def sync_once(
     max_new_symbols: int = 30,
     request_sleep_s: float = 1.2,
     retry_sleep_s: float = 0.0,
+    member_sleep_s: Optional[float] = None,
+    pro: Any = None,
 ) -> Dict[str, Any]:
-    """One sync pass.  Returns counters for logging/tests."""
+    """One sync pass.  Returns counters for logging/tests.
+
+    Static board catalog and stock membership come from Tushare (previous
+    trading day); only the hit concepts' realtime quotes go to Eastmoney.
+    If the quote request fails the snapshot is still written so the tree can
+    degrade to limit-up / attribution signals.
+    """
     date = trade_date or datetime.now().strftime("%Y%m%d")
     _ensure_indexes(db)
     sess = session or requests.Session()
-
-    boards = fetch_board_list(
-        CONCEPT_FS,
-        session=sess,
-        sleep_s=request_sleep_s,
-        retry_sleep_s=retry_sleep_s,
-    )
-    industries = fetch_board_list(
-        INDUSTRY_FS,
-        session=sess,
-        sleep_s=request_sleep_s,
-        retry_sleep_s=retry_sleep_s,
-    )
     stats: Dict[str, Any] = {
         "date": date,
-        "boards": len(boards or []),
-        "industries": len(industries or []),
+        "boards": 0,
+        "industries": 0,
+        "quotes": 0,
         "new_symbols": 0,
         "fail_symbols": 0,
         "pending_symbols": 0,
     }
 
-    if boards is None or not boards:
-        stats["board_error"] = True
+    catalog = load_board_catalog(db, date, pro=pro, session=sess)
+    if not catalog or not catalog.get("concepts"):
+        stats["catalog_error"] = True
         return stats
+    catalog_date = str(catalog.get("catalog_date") or "")
+    catalog_concepts = list(catalog.get("concepts") or [])
+    industries = list(catalog.get("industries") or [])
+    concept_codes = {b["code"] for b in catalog_concepts}
+    code_to_name = {b["code"]: b["name"] for b in catalog_concepts}
+    stats["catalog_date"] = catalog_date
 
-    now = datetime.now()
-    if industries is None:
-        prev = db["concept_board_intraday"].find_one(
-            {"date": date}, {"_id": 0, "industry_boards": 1}
-        )
-        industries = (prev or {}).get("industry_boards") or []
-        stats["industries"] = len(industries)
-        stats["industry_reused"] = bool(industries)
-    else:
-        stats["industries"] = len(industries)
-
-    snapshot = {
-        "date": date,
-        "snapshot_at": now,
-        "updated_at": now,
-        "data_source": "eastmoney.push2",
-        "concept_count": len(boards),
-        "industry_count": len(industries or []),
-        "boards": boards,
-        "industry_boards": industries or [],
-    }
-    db["concept_board_intraday"].update_one({"date": date}, {"$set": snapshot}, upsert=True)
-
-    concept_codes = {b["code"] for b in boards}
     limit_docs = list(
         db["daily_limit_up"].find(
             {"date": date, "status": {"$ne": "broken"}},
@@ -319,10 +531,19 @@ def sync_once(
     existing = set(db["concept_stock_map"].distinct("symbol", {"date": date}))
     pending = [d for d in limit_docs if d.get("symbol") and d["symbol"] not in existing]
     stats["pending_symbols"] = len(pending)
+    if member_sleep_s is None:
+        member_sleep_s = 0.0 if request_sleep_s <= 0 else 0.2
 
     for doc in pending[:max_new_symbols]:
         symbol = str(doc["symbol"])
-        concepts = fetch_stock_concepts(symbol, concept_codes, session=sess)
+        concepts = fetch_tushare_stock_concepts(
+            pro, catalog_date, symbol, concept_codes, code_to_name
+        )
+        source = "tushare.dc_member"
+        if concepts is None:
+            # Tushare unavailable: slist still works on the Eastmoney side.
+            concepts = fetch_stock_concepts(symbol, concept_codes, session=sess)
+            source = "eastmoney.push2.slist"
         if concepts is None:
             stats["fail_symbols"] += 1
         else:
@@ -335,15 +556,75 @@ def sync_once(
                         "symbol": symbol,
                         "name": doc.get("name") or "",
                         "concepts": concepts,
+                        "member_date": catalog_date,
                         "fetched_at": datetime.now(),
-                        "data_source": "eastmoney.push2.slist",
+                        "data_source": source,
                     }
                 },
                 upsert=True,
             )
-        if request_sleep_s > 0:
-            time.sleep(request_sleep_s)
+        if member_sleep_s > 0:
+            time.sleep(member_sleep_s)
 
+    stock_maps = list(db["concept_stock_map"].find({"date": date}))
+    hit_codes: Set[str] = set()
+    for item in stock_maps:
+        for concept in item.get("concepts") or []:
+            code = str(concept.get("code") or "")
+            if code in concept_codes:
+                hit_codes.add(code)
+
+    prev = db["concept_board_intraday"].find_one(
+        {"date": date}, {"_id": 0, "boards": 1, "quotes_updated_at": 1}
+    )
+    prev_boards = {
+        str(b.get("code")): b for b in ((prev or {}).get("boards") or []) if b.get("code")
+    }
+
+    quotes = fetch_board_quotes(
+        hit_codes,
+        session=sess,
+        sleep_s=request_sleep_s,
+        retry_sleep_s=retry_sleep_s,
+    )
+    stats["quotes"] = len(quotes)
+
+    boards: List[Dict[str, Any]] = []
+    for item in catalog_concepts:
+        code = item["code"]
+        name = item["name"]
+        if code in quotes:
+            boards.append({**quotes[code], "name": name})
+            continue
+        old = prev_boards.get(code) or {}
+        if old and not old.get("quote_missing"):
+            # Keep the last known quote rather than zeroing the board while
+            # one ulist batch is temporarily unavailable.
+            boards.append({**old, "code": code, "name": name})
+        else:
+            boards.append(_empty_board(code, name))
+
+    now = datetime.now()
+    quotes_updated_at = now if quotes else (prev or {}).get("quotes_updated_at")
+    snapshot = {
+        "date": date,
+        "snapshot_at": now,
+        "updated_at": now,
+        "data_source": "tushare.dc_index + eastmoney.ulist",
+        "catalog_date": catalog_date,
+        "concept_count": len(boards),
+        "industry_count": len(industries),
+        "quotes_available": bool(quotes),
+        "live_quote_count": len(quotes),
+        "quote_concept_count": len(hit_codes),
+        "quotes_updated_at": quotes_updated_at,
+        "boards": boards,
+        "industry_boards": industries,
+    }
+    db["concept_board_intraday"].update_one({"date": date}, {"$set": snapshot}, upsert=True)
+    stats["boards"] = len(boards)
+    stats["industries"] = len(industries)
+    stats["quotes_available"] = bool(quotes)
     return stats
 
 
@@ -365,6 +646,11 @@ def main() -> None:
         default=float(os.getenv("CONCEPT_RETRY_SLEEP", "2.5")),
     )
     parser.add_argument(
+        "--member-sleep",
+        type=float,
+        default=float(os.getenv("CONCEPT_MEMBER_SLEEP", "0.2")),
+    )
+    parser.add_argument(
         "--force",
         action="store_true",
         help="Allow --once outside trading hours (writes a snapshot labelled today)",
@@ -376,6 +662,7 @@ def main() -> None:
 
     client = MongoClient(settings.mongo_uri)
     db = client[settings.data_db]
+    pro = _build_pro()
 
     if args.loop and not args.once:
         stop = {"flag": False}
@@ -397,11 +684,14 @@ def main() -> None:
                         max_new_symbols=args.max_new_symbols,
                         request_sleep_s=args.request_sleep,
                         retry_sleep_s=args.retry_sleep,
+                        member_sleep_s=args.member_sleep,
+                        pro=pro,
                     )
                     logger.info(
-                        "[ConceptSync] %s boards=%d ind=%d new=%d fail=%d pending=%d",
+                        "[ConceptSync] %s boards=%d ind=%d quotes=%d new=%d fail=%d pending=%d",
                         stats["date"], stats["boards"], stats["industries"],
-                        stats["new_symbols"], stats["fail_symbols"], stats["pending_symbols"],
+                        stats.get("quotes", 0), stats["new_symbols"],
+                        stats["fail_symbols"], stats["pending_symbols"],
                     )
                     failures = 0 if stats.get("boards") else failures + 1
                 except Exception as exc:  # noqa: BLE001
@@ -434,6 +724,8 @@ def main() -> None:
         max_new_symbols=args.max_new_symbols,
         request_sleep_s=args.request_sleep,
         retry_sleep_s=args.retry_sleep,
+        member_sleep_s=args.member_sleep,
+        pro=pro,
     )
     logger.info("[ConceptSync] done %s", stats)
 

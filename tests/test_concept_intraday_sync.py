@@ -56,6 +56,10 @@ class _Collection:
     def find(self, query, projection=None):  # noqa: ANN001
         return [d for d in self.docs if self._matches(d, query)]
 
+    def find_one(self, query=None, projection=None, sort=None):  # noqa: ANN001
+        docs = [d for d in self.docs if self._matches(d, query or {})]
+        return docs[0] if docs else None
+
     def distinct(self, field, query=None):  # noqa: ANN001
         return list({d.get(field) for d in self.docs if self._matches(d, query or {})})
 
@@ -148,36 +152,84 @@ def test_parse_stock_board_rows_filters_to_concepts_and_dedups():
     ]
 
 
-def test_sync_once_keeps_previous_boards_when_fetch_fails():
-    db = _DB()
-    db["concept_board_intraday"].docs.append({"date": "20261224", "boards": [{"code": "old"}]})
-    sess = _Session([{"data": None}])
-    stats = sync.sync_once(db, "20261224", session=sess, request_sleep_s=0)
-    assert stats["board_error"] is True
-    assert db["concept_board_intraday"].docs[0]["boards"] == [{"code": "old"}]
+def _catalog():
+    return {
+        "catalog_date": "20261223",
+        "concepts": [
+            {"code": "BK1093", "name": "汽车一体化压铸"},
+            {"code": "BK1000", "name": "概念0"},
+        ],
+        "industries": [{"code": "BK1211", "name": "汽车"}],
+    }
 
 
-def test_sync_once_fetches_only_new_limit_up_symbols():
+def test_sync_once_degrades_without_live_quotes(monkeypatch):
     db = _DB()
     db["daily_limit_up"].docs = [
         {"date": "20261224", "symbol": "002101.SZ", "name": "广东鸿图", "status": "limit_up"},
-        {"date": "20261224", "symbol": "603335.SH", "name": "迪生力", "status": "limit_up"},
         {"date": "20261224", "symbol": "002197.SZ", "name": "证通电子", "status": "broken"},
     ]
-    db["concept_stock_map"].docs = [
-        {"date": "20261224", "symbol": "002101.SZ", "concepts": [{"code": "BK1093", "name": "汽车一体化压铸"}]}
-    ]
-    sess = _Session(
-        [
-            {"data": {"total": 1, "diff": _board_rows(0, 1)}},
-            {"data": {"total": 1, "diff": _board_rows(0, 1)}},
-            {"data": {"diff": [{"f12": "BK1000", "f14": "概念0"}]}},
-        ]
+    monkeypatch.setattr(sync, "load_board_catalog", lambda db, d, pro=None, session=None: _catalog())
+    monkeypatch.setattr(
+        sync, "fetch_tushare_stock_concepts",
+        lambda pro, md, sym, codes, names: [{"code": "BK1093", "name": "汽车一体化压铸"}],
     )
-    stats = sync.sync_once(db, "20261224", session=sess, request_sleep_s=0)
+    monkeypatch.setattr(sync, "fetch_board_quotes", lambda codes, **kw: {})
+    stats = sync.sync_once(db, "20261224", request_sleep_s=0)
+    assert stats["boards"] == 2
     assert stats["new_symbols"] == 1
-    assert stats["pending_symbols"] == 1
-    # Two board-list requests, then one stock request for the uncached symbol.
-    assert len(sess.calls) == 3
-    assert sess.calls[2]["params"]["secid"] == "1.603335"
-    assert db["concept_stock_map"].docs[-1]["concepts"] == [{"code": "BK1000", "name": "概念0"}]
+    assert stats["quotes"] == 0
+    assert stats["quotes_available"] is False
+    snap = db["concept_board_intraday"].docs[0]
+    assert snap["quotes_available"] is False
+    assert snap["catalog_date"] == "20261223"
+    assert next(b for b in snap["boards"] if b["code"] == "BK1093")["quote_missing"] is True
+    assert db["concept_stock_map"].docs[0]["data_source"] == "tushare.dc_member"
+    assert db["concept_stock_map"].docs[0]["concepts"] == [
+        {"code": "BK1093", "name": "汽车一体化压铸"}
+    ]
+
+
+def test_sync_once_quotes_only_hit_concepts_and_keeps_previous_quotes(monkeypatch):
+    db = _DB()
+    db["daily_limit_up"].docs = [
+        {"date": "20261224", "symbol": "002101.SZ", "name": "广东鸿图", "status": "limit_up"},
+    ]
+    monkeypatch.setattr(sync, "load_board_catalog", lambda db, d, pro=None, session=None: _catalog())
+    monkeypatch.setattr(
+        sync, "fetch_tushare_stock_concepts",
+        lambda pro, md, sym, codes, names: [{"code": "BK1093", "name": "汽车一体化压铸"}],
+    )
+    seen_codes = {}
+
+    def _quotes(codes, **kw):
+        seen_codes["codes"] = set(codes)
+        return {
+            "BK1093": {
+                "code": "BK1093", "name": "汽车一体化压铸", "pct_change": 2.5,
+                "net_amount": 1.23, "up_num": 8, "down_num": 1,
+                "leader_name": "广东鸿图", "leader_code": "002101", "leader_pct": 10.0,
+            }
+        }
+
+    monkeypatch.setattr(sync, "fetch_board_quotes", _quotes)
+    stats = sync.sync_once(db, "20261224", request_sleep_s=0)
+    assert seen_codes["codes"] == {"BK1093"}
+    assert stats["quotes"] == 1 and stats["quotes_available"] is True
+    board = next(b for b in db["concept_board_intraday"].docs[0]["boards"] if b["code"] == "BK1093")
+    assert board["pct_change"] == 2.5 and "quote_missing" not in board
+
+    # Next pass: quote failure keeps last known quote for the hit board.
+    monkeypatch.setattr(sync, "fetch_board_quotes", lambda codes, **kw: {})
+    stats2 = sync.sync_once(db, "20261224", request_sleep_s=0)
+    assert stats2["new_symbols"] == 0 and stats2["quotes_available"] is False
+    board2 = next(b for b in db["concept_board_intraday"].docs[0]["boards"] if b["code"] == "BK1093")
+    assert board2["pct_change"] == 2.5
+
+
+def test_sync_once_catalog_error_returns_without_writing(monkeypatch):
+    db = _DB()
+    monkeypatch.setattr(sync, "load_board_catalog", lambda db, d, pro=None, session=None: None)
+    stats = sync.sync_once(db, "20261224", request_sleep_s=0)
+    assert stats["catalog_error"] is True
+    assert not db["concept_board_intraday"].docs
