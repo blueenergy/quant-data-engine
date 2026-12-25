@@ -65,6 +65,8 @@ def create_sinks(
                 source_mode=daily_mode,
                 task_type=TASK_TYPE_FULL_MARKET if full_market else TASK_TYPE,
                 enable_derivatives=full_market and not config.shadow_mode,
+                # A shadow run observes; the container owns the task's job status.
+                record_runs=not config.shadow_mode,
             )
             if config.shadow_mode:
                 if shadow_db is None:

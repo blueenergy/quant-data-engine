@@ -1,0 +1,25 @@
+{
+  "sinks": [
+    "realtime-daily-k"
+  ],
+  "mode": "loop",
+  "tick_source": "bigqmt_rpc",
+  "quote_account_id": "330030210437",
+  "quote_rpc_transport": "shm",
+  "quote_rpc_shm_tag": "QMTQ_GS_",
+  "quote_rpc_timeout_sec": 60,
+  "shadow_mode": true,
+  "require_listed_from_db": true,
+  "poll_interval": 5,
+  "daily_k_interval": 60,
+  "poll_batch_size": 6000,
+  "refresh": 60,
+  "ignore_session": false,
+  "warmup_seconds": 0,
+  "universe": {
+    "mode": "full_market",
+    "auto": true,
+    "symbols": []
+  },
+  "_comment": "Windows-native shadow for the full-market realtime daily K bridge: same sink and universe as bigqmt_rpc_bridge.json, but the quote RPC uses the SQL1 shared-memory gateway QMTQ_GS_ (Guosen iQuant 330030210437). Run with --shadow: writes only quant_realtime.bigqmt_shadow_snapshots coverage summaries (no volume_price, no derivatives, no job status). MONGO_URI comes from win_env.local.json. poll_interval 5s instead of 2s to keep the Guosen engine (which also hosts the trade event gateway) light while shadowing."
+}
