@@ -19,8 +19,17 @@ from pymongo import MongoClient
 
 ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / "src"
-if str(SRC) not in sys.path:
-    sys.path.insert(0, str(SRC))
+HERE = Path(__file__).resolve().parent
+for _path in (str(SRC), str(HERE)):
+    if _path not in sys.path:
+        sys.path.insert(0, _path)
+
+if sys.platform == "win32":
+    # Windows-native run next to QMT has no pytdx/zmq; skip the package
+    # re-export wall in quant_data_engine/__init__.py.
+    from _win_light_import import install as _install_light_import
+
+    _install_light_import(SRC)
 
 from quant_data_engine.bridges.bigqmt import (  # noqa: E402
     QUOTE_RPC_TRANSPORTS,
@@ -95,6 +104,17 @@ def parse_args() -> argparse.Namespace:
         help="quote_rpc_transport=file: THIS process's mailbox directory, e.g. "
         "/app/bqbox/dayk. Must be a subdirectory of the QMT-side mailbox root and "
         "unique per bridge process.",
+    )
+    parser.add_argument(
+        "--quote-rpc-shm-tag",
+        help="quote_rpc_transport=shm: shared-memory gateway tag, e.g. QMTQ_GS_ "
+        "(Windows-native process in the QMT logon session only)",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Shadow mode for minute-bars: compute the same records but write them "
+        "to minute_bars_shadow instead of minute_bars, and skip job-status writes",
     )
     parser.add_argument("--quote-rpc-timeout", type=float, help="Per-batch RPC timeout seconds")
     parser.add_argument(
@@ -198,8 +218,11 @@ def _resolve_quote_rpc_address(config: BridgeConfig) -> str:
 
 
 def _describe_quote_rpc(config: BridgeConfig) -> str:
-    if config.quote_rpc_transport.strip().lower() == "file":
+    transport = config.quote_rpc_transport.strip().lower()
+    if transport == "file":
         return "file %s" % (config.quote_rpc_file_mailbox or "(no mailbox)")
+    if transport == "shm":
+        return "shm %s" % (config.quote_rpc_shm_tag or "(no tag)")
     return "zmq %s" % (_resolve_quote_rpc_address(config) or "(no address)")
 
 
@@ -209,6 +232,7 @@ def _build_quote_rpc_client(config: BridgeConfig):
         connect_address=_resolve_quote_rpc_address(config),
         account_id=config.quote_account_id or "",
         file_mailbox=config.quote_rpc_file_mailbox or "",
+        shm_tag=config.quote_rpc_shm_tag or "",
     )
 
 
@@ -296,6 +320,14 @@ def main() -> None:
             config=config.universe,
             require_listed_from_db=config.require_listed_from_db,
         )
+        if SINK_MINUTE_BARS in config.sinks and args.dry_run:
+            if set(config.sinks) != {SINK_MINUTE_BARS}:
+                raise ValueError("--dry-run is only supported for the minute-bars sink")
+            logging.info(
+                "dry-run: minute-bars writes go to %s.minute_bars_shadow; "
+                "production minute_bars and job status are untouched",
+                settings.data_db,
+            )
         stock_repo = None
         minute_repo = None
         if SINK_REALTIME_DAILY_K in config.sinks:
@@ -309,14 +341,15 @@ def main() -> None:
             minute_repo = MinuteRepository(
                 mongo_uri,
                 settings.data_db,
-                sync_uri=config.sync_uri,
+                collection="minute_bars_shadow" if args.dry_run else "minute_bars",
+                sync_uri=None if args.dry_run else config.sync_uri,
             )
         source = _build_tick_source(config, [])
         sinks = create_sinks(
             config,
             stock_repo=stock_repo,
             minute_repo=minute_repo,
-            settings=settings,
+            settings=None if args.dry_run else settings,
             universe=universe,
             shadow_db=client[settings.realtime_db] if config.shadow_mode else None,
         )

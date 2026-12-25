@@ -154,6 +154,9 @@ class BridgeConfig:
     # subdirectory of the QMT-side mailbox root, and one per bridge process:
     # two processes sharing a mailbox overwrite each other's request.
     quote_rpc_file_mailbox: Optional[str] = None
+    # Shared-memory gateway tag when quote_rpc_transport=shm, e.g. QMTQ_GS_.
+    # Only usable from a Windows process in the QMT client's logon session.
+    quote_rpc_shm_tag: Optional[str] = None
     quote_rpc_timeout_sec: float = DEFAULT_QUOTE_RPC_TIMEOUT_SEC
     shadow_mode: bool = False
     require_listed_from_db: bool = False
@@ -242,6 +245,9 @@ class BridgeConfig:
             quote_rpc_file_mailbox=_clean_optional(
                 raw.get("quote_rpc_file_mailbox", cfg.quote_rpc_file_mailbox)
             ),
+            quote_rpc_shm_tag=_clean_optional(
+                raw.get("quote_rpc_shm_tag", cfg.quote_rpc_shm_tag)
+            ),
             quote_rpc_timeout_sec=float(raw.get("quote_rpc_timeout_sec", cfg.quote_rpc_timeout_sec)),
             shadow_mode=bool(raw.get("shadow_mode", cfg.shadow_mode)),
             require_listed_from_db=bool(raw.get("require_listed_from_db", cfg.require_listed_from_db)),
@@ -305,6 +311,8 @@ class BridgeConfig:
             updates["quote_rpc_transport"] = str(args.quote_rpc_transport).strip().lower()
         if hasattr(args, "quote_rpc_file_mailbox") and args.quote_rpc_file_mailbox is not None:
             updates["quote_rpc_file_mailbox"] = _clean_optional(args.quote_rpc_file_mailbox)
+        if hasattr(args, "quote_rpc_shm_tag") and args.quote_rpc_shm_tag is not None:
+            updates["quote_rpc_shm_tag"] = _clean_optional(args.quote_rpc_shm_tag)
         if hasattr(args, "quote_rpc_timeout") and args.quote_rpc_timeout is not None:
             updates["quote_rpc_timeout_sec"] = float(args.quote_rpc_timeout)
         if hasattr(args, "shadow_mode") and args.shadow_mode:
@@ -379,7 +387,7 @@ class BridgeConfig:
         # loads this module from its package __init__ *before* bigqmt, so a
         # top-level import would close a cycle
         # (bigqmt.shadow_sink -> miniqmt.sinks -> miniqmt.universe -> this).
-        from ..bigqmt.constants import QUOTE_RPC_TRANSPORT_FILE
+        from ..bigqmt.constants import QUOTE_RPC_TRANSPORT_FILE, QUOTE_RPC_TRANSPORT_SHM
         from ..bigqmt.rpc_client_factory import normalize_quote_rpc_transport
 
         quote_rpc_transport = normalize_quote_rpc_transport(self.quote_rpc_transport)
@@ -390,6 +398,13 @@ class BridgeConfig:
                 if not self.quote_rpc_file_mailbox:
                     raise ValueError(
                         "quote_rpc_transport=file requires quote_rpc_file_mailbox"
+                    )
+            elif quote_rpc_transport == QUOTE_RPC_TRANSPORT_SHM:
+                # Named shared memory replaces the socket and the mailbox; the
+                # tag names the gateway pair (CMD/RSP) mapped by the strategy.
+                if not self.quote_rpc_shm_tag:
+                    raise ValueError(
+                        "quote_rpc_transport=shm requires quote_rpc_shm_tag"
                     )
             elif not self.quote_rpc_address and not self.quote_account_id:
                 raise ValueError("bigqmt_rpc requires quote_rpc_address or quote_account_id")

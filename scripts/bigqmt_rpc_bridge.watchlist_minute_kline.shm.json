@@ -1,0 +1,55 @@
+{
+  "sinks": [
+    "minute-bars"
+  ],
+  "mode": "loop",
+  "tick_source": "bigqmt_rpc",
+  "minute_bar_source": "qmt_1m",
+  "kline_count": 241,
+  "quote_account_id": "330030210437",
+  "quote_rpc_transport": "shm",
+  "quote_rpc_shm_tag": "QMTQ_GS_",
+  "quote_rpc_timeout_sec": 30,
+  "shadow_mode": false,
+  "poll_interval": 15,
+  "daily_k_interval": 15,
+  "poll_batch_size": 49,
+  "refresh": 60,
+  "ignore_session": false,
+  "warmup_seconds": 0,
+  "universe": {
+    "mode": "targeted",
+    "auto": true,
+    "symbols": [
+      "000951.SZ",
+      "510300.SH",
+      "510310.SH",
+      "510330.SH",
+      "159919.SZ",
+      "510050.SH",
+      "510500.SH",
+      "512500.SH",
+      "159922.SZ",
+      "512100.SH",
+      "159845.SZ",
+      "560010.SH",
+      "588080.SH",
+      "588050.SH",
+      "159915.SZ",
+      "159952.SZ",
+      "159977.SZ"
+    ],
+    "include_watchlists": true,
+    "include_watchlist_strategies": true,
+    "include_portfolio_plans": true,
+    "include_paper_positions": true,
+    "plan_statuses": [
+      "generated",
+      "needs_review",
+      "approved",
+      "executed_paper",
+      "partially_executed"
+    ]
+  },
+  "_comment": "Windows-native shadow for the watchlist minute bridge: same payloads and universe as bigqmt_rpc_bridge.watchlist_minute_kline.json, but the quote RPC uses the SQL1 shared-memory gateway QMTQ_GS_ (model qmt_quote_shm_gateway_gs.py in the Guosen iQuant terminal 330030210437). batch 49 keeps 49x241=11809 cells under the gateway 12000-cell guard. MONGO_URI comes from win_env.local.json. Run with --dry-run while shadowing: writes minute_bars_shadow, never minute_bars."
+}

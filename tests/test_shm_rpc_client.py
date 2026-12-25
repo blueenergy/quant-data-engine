@@ -148,7 +148,9 @@ def test_get_market_data_ex_sends_mailbox_params():
             timeout_seconds=2.0,
         )
         assert observed["stock_list"] == ["000001.SZ"]
-        assert observed["field_list"] == ["open", "close"]
+        # The client appends "time": the shm gateway returns only named
+        # fields, and the minute sink needs the bar timestamp.
+        assert observed["field_list"] == ["open", "close", "time"]
         assert observed["period"] == "1m"
         assert observed["count"] == 241
         assert observed["start_time"] == "20261224"

@@ -275,10 +275,17 @@ class BigQmtShmRpcClient:
         fill_data: bool = True,
         timeout_seconds: float = 15.0,
     ) -> dict[str, Any]:
+        # QMT only returns the columns you name. The mailbox strategy injects
+        # a time column on its own, but the shared-memory gateway serializes
+        # just the requested fields, so without "time" every bar loses its
+        # timestamp and the minute sink drops all rows.
+        fields = list(field_list)
+        if "time" not in fields:
+            fields.append("time")
         response = self.call(
             "get_market_data_ex",
             {
-                "field_list": list(field_list),
+                "field_list": fields,
                 "stock_list": list(stock_list),
                 "period": period,
                 "count": int(count),
