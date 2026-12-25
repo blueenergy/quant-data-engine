@@ -152,6 +152,9 @@ class Child:
             cmd.append("--dry-run")
         self.proc = subprocess.Popen(
             cmd, cwd=ROOT, env=self.env, stdout=self._out, stderr=self._err,
+            # A pythonw parent has no console: INVALID stdin is inherited and
+            # python.exe in the child can die silently at startup (rc=5).
+            stdin=subprocess.DEVNULL,
             creationflags=flags,
         )
         log.info("poller started pid=%s dry_run=%s", self.proc.pid, self.dry_run)

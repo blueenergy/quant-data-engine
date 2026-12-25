@@ -267,6 +267,7 @@ class MinuteBarsSink:
             # sink would go quiet precisely when it is broken. Reporting an
             # empty SinkResult runs the normal path, where status becomes
             # "partial" and coverage_ratio 0.
+            self._tag_source_mode(records)
             written = int(self.repo.upsert_bar_records(records) or 0) if records else 0
             self._last_write_ts = now.timestamp()
             result = SinkResult(
@@ -288,6 +289,7 @@ class MinuteBarsSink:
             records.extend(self.aggregator.snapshot_open())
         if not records:
             return None
+        self._tag_source_mode(records)
         written = int(self.repo.upsert_bar_records(records) or 0)
         self._last_write_ts = now.timestamp()
         result = SinkResult(
@@ -298,6 +300,16 @@ class MinuteBarsSink:
         )
         self.record_success(result=result, trade_date=now.strftime("%Y%m%d"), snapshot_time=now.strftime("%Y%m%d%H%M"))
         return result
+
+    def _tag_source_mode(self, records: list[dict[str, Any]]) -> None:
+        """Stamp every bar with its pipeline's ``source_mode``.
+
+        Bars carry the tag from the day the producing pipeline takes over, so a
+        switch day (and everything after) can be told apart from the previous
+        path without relying on timestamps.
+        """
+        for record in records:
+            record["source_mode"] = self.source_mode
 
     def record_skipped(self, *, trade_date: str, reason: str, expected_symbols: int = 0) -> None:
         if not self.record_runs or self.settings is None:

@@ -11,6 +11,11 @@ SOURCE_MODE_BIGQMT_FULL_MARKET = "bigqmt_full_market_daily"
 SOURCE_MODE_WATCHLIST_MINUTE = "miniqmt_watchlist_minute"
 SOURCE_MODE_BIGQMT_WATCHLIST_MINUTE = "bigqmt_watchlist_minute"
 SOURCE_MODE_BIGQMT_WATCHLIST_MINUTE_KLINE = "bigqmt_watchlist_minute_kline"
+# Shared-memory (Windows-native) transport to the iQuant terminal. Suffix
+# ``_shm`` marks rows produced by that pipeline so a switch day (and every day
+# after) stays distinguishable from the container/File-RPC rows.
+SOURCE_MODE_BIGQMT_FULL_MARKET_SHM = "bigqmt_full_market_daily_shm"
+SOURCE_MODE_BIGQMT_WATCHLIST_MINUTE_KLINE_SHM = "bigqmt_watchlist_minute_kline_shm"
 TICK_SOURCE_MINIQMT = "miniqmt"
 TICK_SOURCE_BIGQMT_RPC = "bigqmt_rpc"
 MINUTE_BAR_SOURCE_TICK = "tick"

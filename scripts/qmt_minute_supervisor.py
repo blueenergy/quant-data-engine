@@ -123,6 +123,16 @@ def probe_gateway(tag: str, timeout_seconds: float = 3.0) -> tuple[bool, str]:
             pass
 
 
+def probe_interval() -> float:
+    """Seconds until this supervisor's next gateway probe.
+
+    The minute and daily supervisors share one QMTQ_GS_ gateway. Two pings
+    landing in the same instant collide on the single CMD/RSP slot and the
+    loser waits out its 3s timeout, so the pid offsets their 10s cadence.
+    """
+    return PROBE_INTERVAL_SECONDS + 0.35 * (os.getpid() % 7)
+
+
 class Child:
     def __init__(self, env: dict, dry_run: bool = False) -> None:
         self.env = env
@@ -147,6 +157,9 @@ class Child:
             cmd.append("--dry-run")
         self.proc = subprocess.Popen(
             cmd, cwd=ROOT, env=self.env, stdout=self._out, stderr=self._err,
+            # A pythonw parent has no console: INVALID stdin is inherited and
+            # python.exe in the child can die silently at startup (rc=5).
+            stdin=subprocess.DEVNULL,
             creationflags=flags,
         )
         log.info("minute bridge started pid=%s dry_run=%s", self.proc.pid, self.dry_run)
@@ -235,12 +248,12 @@ def main(argv: list[str] | None = None) -> int:
             ok, detail = probe_gateway(tag)
             if not ok:
                 log.warning("gateway not ready: %s", detail)
-                next_probe = time.time() + PROBE_INTERVAL_SECONDS
+                next_probe = time.time() + probe_interval()
                 continue
             log.info("gateway ready (%s); starting minute bridge", detail)
             child.backoff = RESTART_BACKOFF_MIN
             child.start()
-            next_probe = time.time() + PROBE_INTERVAL_SECONDS
+            next_probe = time.time() + probe_interval()
     except KeyboardInterrupt:
         log.info("interrupted")
     finally:

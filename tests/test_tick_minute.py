@@ -5,11 +5,17 @@ from zoneinfo import ZoneInfo
 
 from quant_data_engine.bridges.miniqmt.config import BridgeConfig
 from quant_data_engine.bridges.miniqmt.constants import (
+    SOURCE_MODE_BIGQMT_FULL_MARKET_SHM,
     SOURCE_MODE_BIGQMT_WATCHLIST_MINUTE,
     SOURCE_MODE_BIGQMT_WATCHLIST_MINUTE_KLINE,
+    SOURCE_MODE_BIGQMT_WATCHLIST_MINUTE_KLINE_SHM,
     TASK_TYPE_WATCHLIST_MINUTE,
 )
-from quant_data_engine.bridges.miniqmt.factory import create_sinks, minute_source_mode
+from quant_data_engine.bridges.miniqmt.factory import (
+    create_sinks,
+    daily_k_source_mode,
+    minute_source_mode,
+)
 from quant_data_engine.bridges.miniqmt.kline_bars import (
     _frame_rows,
     market_data_to_minute_records,
@@ -296,6 +302,125 @@ def test_create_sinks_path_b_source_mode():
     )
     assert minute_source_mode(cfg) == SOURCE_MODE_BIGQMT_WATCHLIST_MINUTE_KLINE
     assert cfg.kline_count == 241
+
+
+def test_shm_transport_gets_its_own_source_mode_tag():
+    """Switch-day marker: rows written over the shared-memory gateway carry ``..._shm``."""
+    minute_cfg = BridgeConfig.from_mapping(
+        {
+            "sinks": ["minute-bars"],
+            "tick_source": "bigqmt_rpc",
+            "minute_bar_source": "qmt_1m",
+            "quote_rpc_transport": "shm",
+            "quote_rpc_shm_tag": "QMTQ_GS_",
+        }
+    )
+    assert minute_source_mode(minute_cfg) == SOURCE_MODE_BIGQMT_WATCHLIST_MINUTE_KLINE_SHM
+
+    daily_cfg = BridgeConfig.from_mapping(
+        {
+            "sinks": ["realtime-daily-k"],
+            "tick_source": "bigqmt_rpc",
+            "quote_rpc_transport": "shm",
+            "quote_rpc_shm_tag": "QMTQ_GS_",
+            "universe": {"mode": "full_market", "auto": True, "symbols": []},
+        }
+    )
+    assert (
+        daily_k_source_mode(daily_cfg, full_market=True)
+        == SOURCE_MODE_BIGQMT_FULL_MARKET_SHM
+    )
+
+
+def test_minute_sink_stamps_source_mode_on_tick_and_qmt_1m_bars():
+    repo = _Repo()
+    sink = MinuteBarsSink(
+        repo=repo,
+        write_interval=5.0,
+        universe_type="watchlist_plan_strategy",
+        source_mode=SOURCE_MODE_BIGQMT_WATCHLIST_MINUTE_KLINE_SHM,
+        record_runs=False,
+    )
+    t0 = datetime(2026, 9, 7, 10, 30, 20, tzinfo=CN_TZ)
+    tick_result = sink.process(
+        ticks={"000001.SZ": _tick(10.0, 100, t0)}, symbols=["000001.SZ"], now=t0
+    )
+    assert tick_result is not None
+    assert {r["source_mode"] for r in repo.batches[-1]} == {
+        SOURCE_MODE_BIGQMT_WATCHLIST_MINUTE_KLINE_SHM
+    }
+
+    frames = {
+        "000001.SZ": {
+            "records": [
+                {
+                    "stime": "2026-09-08 09:30:00",
+                    "open": 10.1,
+                    "high": 10.2,
+                    "low": 10.0,
+                    "close": 10.15,
+                    "volume": 100,
+                }
+            ]
+        }
+    }
+    frame_result = sink.process(
+        bars=frames, symbols=["000001.SZ"], now=datetime(2026, 9, 8, 10, 0, tzinfo=CN_TZ)
+    )
+    assert frame_result is not None
+    assert repo.batches[-1][0]["source_mode"] == SOURCE_MODE_BIGQMT_WATCHLIST_MINUTE_KLINE_SHM
+
+
+def test_minute_repository_persists_source_mode_only_when_supplied():
+    from quant_data_engine.repositories.minute_repository import MinuteRepository
+
+    class _Result:
+        inserted_count = 1
+        modified_count = 1
+        upserted_count = 1
+
+    class _Coll:
+        full_name = "quant_data.minute_bars_scratch"
+
+        def __init__(self):
+            self.ops = []
+
+        def bulk_write(self, ops):
+            self.ops.extend(ops)
+            return _Result()
+
+    repo = object.__new__(MinuteRepository)
+    repo.collection = _Coll()
+    repo.sync_collection = None
+    rows = [
+        {
+            "symbol": "000001.SZ",
+            "trade_date": "202609251031",
+            "open": 10.0,
+            "high": 10.1,
+            "low": 9.9,
+            "close": 10.05,
+            "volume": 100.0,
+            "source_mode": SOURCE_MODE_BIGQMT_WATCHLIST_MINUTE_KLINE_SHM,
+        },
+        {
+            "symbol": "000002.SZ",
+            "trade_date": "202609251031",
+            "open": 20.0,
+            "high": 20.1,
+            "low": 19.9,
+            "close": 20.05,
+            "volume": 200.0,
+        },
+    ]
+    assert repo.upsert_bar_records(rows)
+    assert len(repo.collection.ops) == 2
+    by_symbol = {op._filter["symbol"]: op._doc["$set"] for op in repo.collection.ops}
+    assert (
+        by_symbol["000001.SZ"]["source_mode"]
+        == SOURCE_MODE_BIGQMT_WATCHLIST_MINUTE_KLINE_SHM
+    )
+    assert "source_mode" not in by_symbol["000002.SZ"]
 
 
 def test_minute_repository_ensures_upsert_index():

@@ -168,6 +168,12 @@ class MinuteRepository:
             amount = raw.get("amount")
             if amount is not None:
                 record["amount"] = amount
+            # Pipeline provenance (e.g. ``..._shm`` after the shared-memory
+            # cutover). Only stamped when the producer supplies it, so writers
+            # that do not tag bars keep their stored docs untouched.
+            source_mode = raw.get("source_mode")
+            if source_mode:
+                record["source_mode"] = source_mode
             by_key[(symbol, trade_date)] = record
         if not by_key:
             return 0

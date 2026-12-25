@@ -9,8 +9,10 @@ from .constants import (
     SINK_REALTIME_DAILY_K,
     SOURCE_MODE,
     SOURCE_MODE_BIGQMT_FULL_MARKET,
+    SOURCE_MODE_BIGQMT_FULL_MARKET_SHM,
     SOURCE_MODE_BIGQMT_WATCHLIST_MINUTE,
     SOURCE_MODE_BIGQMT_WATCHLIST_MINUTE_KLINE,
+    SOURCE_MODE_BIGQMT_WATCHLIST_MINUTE_KLINE_SHM,
     SOURCE_MODE_FULL_MARKET,
     SOURCE_MODE_WATCHLIST_MINUTE,
     TASK_TYPE,
@@ -23,14 +25,24 @@ from .sinks import RealtimeDailyKSink
 from .tick_minute import MinuteBarsSink
 
 
+def _uses_shm_transport(config: BridgeConfig) -> bool:
+    # Literal rather than a bigqmt.constants import: bridges.miniqmt loads this
+    # module before bigqmt (see the cycle note in config.validate).
+    return str(config.quote_rpc_transport or "").strip().lower() == "shm"
+
+
 def daily_k_source_mode(config: BridgeConfig, *, full_market: bool) -> str:
     if config.tick_source == TICK_SOURCE_BIGQMT_RPC and full_market:
+        if _uses_shm_transport(config):
+            return SOURCE_MODE_BIGQMT_FULL_MARKET_SHM
         return SOURCE_MODE_BIGQMT_FULL_MARKET
     return SOURCE_MODE_FULL_MARKET if full_market else SOURCE_MODE
 
 
 def minute_source_mode(config: BridgeConfig) -> str:
     if config.minute_bar_source == MINUTE_BAR_SOURCE_QMT_1M:
+        if _uses_shm_transport(config):
+            return SOURCE_MODE_BIGQMT_WATCHLIST_MINUTE_KLINE_SHM
         return SOURCE_MODE_BIGQMT_WATCHLIST_MINUTE_KLINE
     if config.tick_source == TICK_SOURCE_BIGQMT_RPC:
         return SOURCE_MODE_BIGQMT_WATCHLIST_MINUTE
