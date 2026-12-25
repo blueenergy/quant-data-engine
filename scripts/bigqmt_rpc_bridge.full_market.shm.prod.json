@@ -1,0 +1,25 @@
+{
+  "sinks": [
+    "realtime-daily-k"
+  ],
+  "mode": "loop",
+  "tick_source": "bigqmt_rpc",
+  "quote_account_id": "330030210437",
+  "quote_rpc_transport": "shm",
+  "quote_rpc_shm_tag": "QMTQ_GS_",
+  "quote_rpc_timeout_sec": 60,
+  "shadow_mode": false,
+  "require_listed_from_db": true,
+  "poll_interval": 2,
+  "daily_k_interval": 60,
+  "poll_batch_size": 6000,
+  "refresh": 60,
+  "ignore_session": false,
+  "warmup_seconds": 0,
+  "universe": {
+    "mode": "full_market",
+    "auto": true,
+    "symbols": []
+  },
+  "_comment": "Windows-native PRODUCTION config for the full-market realtime daily K bridge: same sinks, universe and cadence (poll 2s, write 60s) as bigqmt_rpc_bridge.json, but the quote RPC uses the SQL1 shared-memory gateway QMTQ_GS_ (Guosen iQuant 330030210437). Run WITHOUT --shadow: writes volume_price / realtime latest, derivatives, job_status and HTTP triggers; source_mode becomes bigqmt_full_market_daily_shm via factory. MONGO_URI and trigger secrets come from win_env.local.json. Start via qmt_daily_supervisor.py --prod. Do not run while quant-realtime-dayk container is still writing volume_price."
+}

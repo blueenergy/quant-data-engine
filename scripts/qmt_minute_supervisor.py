@@ -1,10 +1,14 @@
 #!/usr/bin/env python
 """Keep the Windows-native watchlist minute bridge running next to QMT.
 
-The child is ``run_miniqmt_bridge.py`` configured with the shared-memory quote
-transport (``bigqmt_rpc_bridge.watchlist_minute_kline.shm.json``). Under
-``--dry-run`` it shadows the Guosen gateway into ``minute_bars_shadow`` while
-the container keeps writing the production ``minute_bars`` collection.
+Two modes, one supervisor per mode:
+
+* shadow (default): child runs with ``--dry-run`` -> writes
+  ``minute_bars_shadow`` and skips job-status writes while the container
+  ``quant-realtime-minute`` keeps owning ``minute_bars``.
+* production (``--prod``): child runs WITHOUT ``--dry-run`` -> writes
+  ``minute_bars`` (rows carry ``source_mode=bigqmt_watchlist_minute_kline_shm``)
+  and records job status. Only start this after the container has stopped.
 
 Same slot rule as qmt_quote_supervisor.py: while a child is alive the
 supervisor never touches the shared-memory channel; it only pings the gateway
@@ -13,9 +17,10 @@ its own (retries next interval), so QMT restarts show up as warnings until the
 gateway answers again.
 
 Usage (Windows python, from anywhere):
-    python scripts\\qmt_minute_supervisor.py             # serve forever
+    python scripts\\qmt_minute_supervisor.py             # serve forever (shadow)
+    python scripts\\qmt_minute_supervisor.py --dry-run   # same as default (shadow)
+    python scripts\\qmt_minute_supervisor.py --prod      # serve forever (production)
     python scripts\\qmt_minute_supervisor.py --once      # smoke test
-    python scripts\\qmt_minute_supervisor.py --dry-run   # shadow (default in cutover prep)
 """
 from __future__ import annotations
 
@@ -36,13 +41,16 @@ CONFIG = os.path.join(HERE, "bigqmt_rpc_bridge.watchlist_minute_kline.shm.json")
 ENV_FILE = os.path.join(HERE, "win_env.local.json")
 LOG_DIR = os.path.join(ROOT, "logs")
 BRIDGE = os.path.join(HERE, "run_miniqmt_bridge.py")
-MUTEX_NAME = "Local\\QuantDataEngineMinuteShadowSupervisor"
+MUTEX_SHADOW = "Local\\QuantDataEngineMinuteShadowSupervisor"
+MUTEX_PROD = "Local\\QuantDataEngineMinuteSupervisor"
 
 PROBE_INTERVAL_SECONDS = 10.0
 RESTART_BACKOFF_MIN = 5.0
 RESTART_BACKOFF_MAX = 60.0
-CHILD_OUT = os.path.join(LOG_DIR, "qmt_minute_shadow.out")
-CHILD_ERR = os.path.join(LOG_DIR, "qmt_minute_shadow.err")
+CHILD_OUT_SHADOW = os.path.join(LOG_DIR, "qmt_minute_shadow.out")
+CHILD_ERR_SHADOW = os.path.join(LOG_DIR, "qmt_minute_shadow.err")
+CHILD_OUT_PROD = os.path.join(LOG_DIR, "qmt_minute_prod.out")
+CHILD_ERR_PROD = os.path.join(LOG_DIR, "qmt_minute_prod.err")
 
 if SRC not in sys.path:
     sys.path.insert(0, SRC)
@@ -94,13 +102,13 @@ def load_child_env() -> dict:
     return env
 
 
-def acquire_single_instance() -> object:
+def acquire_single_instance(mutex_name: str) -> object:
     kernel32 = ctypes.windll.kernel32
-    handle = kernel32.CreateMutexW(None, False, MUTEX_NAME)
+    handle = kernel32.CreateMutexW(None, False, mutex_name)
     if not handle:
         raise RuntimeError("CreateMutex failed")
     if kernel32.GetLastError() == 183:  # ERROR_ALREADY_EXISTS
-        raise RuntimeError("another minute shadow supervisor is already running")
+        raise RuntimeError("another supervisor with mutex %s is already running" % mutex_name)
     return handle
 
 
@@ -134,9 +142,9 @@ def probe_interval() -> float:
 
 
 class Child:
-    def __init__(self, env: dict, dry_run: bool = False) -> None:
+    def __init__(self, env: dict, *, prod: bool) -> None:
         self.env = env
-        self.dry_run = dry_run
+        self.prod = prod
         self.proc: subprocess.Popen | None = None
         self._out = None
         self._err = None
@@ -149,11 +157,11 @@ class Child:
             cand = os.path.join(os.path.dirname(exe), "python.exe")
             if os.path.exists(cand):
                 exe = cand
-        self._out = open(CHILD_OUT, "ab")
-        self._err = open(CHILD_ERR, "ab")
+        self._out = open(CHILD_OUT_PROD if self.prod else CHILD_OUT_SHADOW, "ab")
+        self._err = open(CHILD_ERR_PROD if self.prod else CHILD_ERR_SHADOW, "ab")
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         cmd = [exe, "-u", BRIDGE, "--config", CONFIG, "--loop"]
-        if self.dry_run:
+        if not self.prod:
             cmd.append("--dry-run")
         self.proc = subprocess.Popen(
             cmd, cwd=ROOT, env=self.env, stdout=self._out, stderr=self._err,
@@ -162,7 +170,7 @@ class Child:
             stdin=subprocess.DEVNULL,
             creationflags=flags,
         )
-        log.info("minute bridge started pid=%s dry_run=%s", self.proc.pid, self.dry_run)
+        log.info("minute bridge started pid=%s prod=%s", self.proc.pid, self.prod)
 
     def alive(self) -> bool:
         return self.proc is not None and self.proc.poll() is None
@@ -198,25 +206,31 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Supervise the QMT shm watchlist minute bridge")
     parser.add_argument("--once", action="store_true", help="start, watch for 15s, stop and exit")
     parser.add_argument("--dry-run", action="store_true",
-                        help="shadow mode: child writes minute_bars_shadow, never minute_bars")
+                        help="shadow mode (default): child writes minute_bars_shadow, never minute_bars")
+    parser.add_argument("--prod", action="store_true",
+                        help="production mode: child writes minute_bars and records job status")
     args = parser.parse_args(argv)
+    if args.prod and args.dry_run:
+        parser.error("--prod and --dry-run are mutually exclusive")
     setup_logging()
 
-    config = load_config()
-    tag = str(config.get("quote_rpc_shm_tag") or "").strip()
-    if not tag:
-        log.error("config %s has no quote_rpc_shm_tag", CONFIG)
-        return 2
+    prod = bool(args.prod)
+    mutex_name = MUTEX_PROD if prod else MUTEX_SHADOW
     try:
+        config = load_config()
+        tag = str(config.get("quote_rpc_shm_tag") or "").strip()
+        if not tag:
+            log.error("config %s has no quote_rpc_shm_tag", CONFIG)
+            return 2
         env = load_child_env()
-        mutex = acquire_single_instance()
+        mutex = acquire_single_instance(mutex_name)
     except Exception as exc:  # noqa: BLE001
         log.error("%s", exc)
         return 1
     _ = mutex  # keep the handle alive for the process lifetime
 
-    child = Child(env, dry_run=args.dry_run)
-    log.info("minute supervisor ready tag=%s config=%s dry_run=%s", tag, CONFIG, args.dry_run)
+    child = Child(env, prod=prod)
+    log.info("minute supervisor ready tag=%s config=%s prod=%s", tag, CONFIG, prod)
     try:
         if args.once:
             ok, detail = probe_gateway(tag)
