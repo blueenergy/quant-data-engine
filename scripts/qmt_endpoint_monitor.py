@@ -202,7 +202,7 @@ class MongoEndpointBackend:
             {"node_id": self.node_id},
             {
                 "$set": {**payload, "node_id": self.node_id, "updated_at": now},
-                "$setOnInsert": {"node_id": self.node_id, "created_at": now},
+                "$setOnInsert": {"created_at": now},
             },
             upsert=True,
         )

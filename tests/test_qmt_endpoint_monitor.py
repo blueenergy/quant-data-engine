@@ -255,3 +255,5 @@ def test_collector_heartbeat_upserts_node_scoped_fields():
     assert update["$set"]["node_id"] == "quantworks"
     assert update["$set"]["collector_seen_at"] == 456.0
     assert "last_seen_at" not in update["$set"]
+    # Mongo rejects upserts whose $set and $setOnInsert touch the same path.
+    assert not (set(update["$set"]) & set(update.get("$setOnInsert", {})))
