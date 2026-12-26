@@ -15,8 +15,16 @@ The admin API joins this collection onto ``qmt_clients``, and
 ``gateway_ok`` is not True.  Alert bookkeeping fields (``last_alert_at`` /
 ``last_alert_reason``) are owned by the reconciler and preserved here.
 
-Endpoints come from ``finance.qmt_clients``: ``transport == "shm"`` with a
-``tag_prefix``, ``log_dir`` and ``model_name``.
+Endpoints come from ``finance.qmt_clients`` assigned to this host's node
+(``transport == "shm"``, ``node_id == local node_id``, with a ``tag_prefix``,
+``log_dir`` and ``model_name``).  Rows in ``finance.qmt_endpoint_status`` are
+keyed by ``(node_id, tag_prefix)`` so several Windows nodes can share one
+central Mongo without overwriting each other's endpoint health.
+
+Node config is ``config.qmt_node.local.json`` next to the repo root or in the
+sibling quantTrader checkout (same file used by qmt_shm_supervisor).  The
+collector also refreshes ``collector_seen_at`` on ``finance.qmt_nodes``.
+HTTPS transport is reserved for the WAN phase and not implemented.
 
 Usage (Windows python, from anywhere):
     python scripts\\qmt_endpoint_monitor.py           # serve forever (60s loop)
@@ -51,6 +59,9 @@ MAX_LOG_FILES = 3          # today + up to 2 previous days
 TS_RE = re.compile(r"^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})")
 MARKER_BY_TAG = {"QMTQ_": "QMTQ|"}
 DEFAULT_MARKER = "QMTEV|"
+NODE_CONFIG_FILENAME = "config.qmt_node.local.json"
+TRANSPORT_MONGO = "mongo"
+TRANSPORT_HTTPS = "https"
 
 log = logging.getLogger("qmt_endpoint_monitor")
 
@@ -82,6 +93,158 @@ def load_win_env() -> dict:
     except Exception as exc:  # noqa: BLE001
         log.warning("win_env read failed: %s", exc)
         return {}
+
+
+class NodeConfigError(RuntimeError):
+    """Local node config is missing or invalid."""
+
+
+class NodeTransportNotImplemented(NotImplementedError):
+    """Reserved WAN transport was selected before it is implemented."""
+
+
+def _opt_str(value) -> str:
+    return str(value or "").strip()
+
+
+def _normalize_transport(raw) -> str:
+    text = _opt_str(raw).lower() or TRANSPORT_MONGO
+    if text in ("mongo", "mongodb", "db"):
+        return TRANSPORT_MONGO
+    if text in ("https", "http", "api"):
+        return TRANSPORT_HTTPS
+    raise NodeConfigError("unsupported node transport: %s (use mongo or https)" % text)
+
+
+def load_node_config(repo_root: str = ROOT, env: dict | None = None) -> dict:
+    """Load this Windows host's node config (same file as the supervisor)."""
+    env = dict(env or {})
+    parent = os.path.dirname(os.path.abspath(repo_root))
+    candidates = []
+    configured = _opt_str(env.get("QMT_NODE_CONFIG"))
+    if configured:
+        candidates.append(configured)
+    candidates.extend(
+        [
+            os.path.join(repo_root, NODE_CONFIG_FILENAME),
+            os.path.join(parent, "quantTrader", NODE_CONFIG_FILENAME),
+            os.path.join(parent, NODE_CONFIG_FILENAME),
+        ]
+    )
+    raw = {}
+    source = None
+    for path in candidates:
+        if path and os.path.isfile(path):
+            try:
+                with open(path, "r", encoding="utf-8") as handle:
+                    data = json.load(handle)
+            except Exception as exc:  # noqa: BLE001
+                raise NodeConfigError("cannot read node config %s: %s" % (path, exc)) from exc
+            if not isinstance(data, dict):
+                raise NodeConfigError("node config %s must be a JSON object" % path)
+            raw = data
+            source = path
+            break
+
+    node_id = _opt_str(raw.get("node_id") or env.get("QMT_NODE_ID"))
+    if not node_id:
+        raise NodeConfigError(
+            "node_id missing: create %s or set QMT_NODE_ID"
+            % os.path.join(repo_root, NODE_CONFIG_FILENAME)
+        )
+    mongo_uri = _opt_str(
+        raw.get("mongo_uri") or env.get("MONGO_URI") or env.get("QUANT_TRADER_MONGO_URI")
+    )
+    return {
+        "node_id": node_id,
+        "transport": _normalize_transport(raw.get("transport") or env.get("QMT_NODE_TRANSPORT")),
+        "mongo_uri": mongo_uri,
+        "mongo_db": _opt_str(raw.get("mongo_db")) or "finance",
+        "source": source,
+    }
+
+
+class MongoEndpointBackend:
+    """Direct Mongo transport for a LAN Windows node."""
+
+    transport = TRANSPORT_MONGO
+
+    def __init__(self, client, node_id: str, db_name: str = "finance"):
+        self._client = client
+        self.node_id = node_id
+        self._finance = client[db_name]
+
+    def list_endpoints(self) -> list:
+        return list(
+            self._finance["qmt_clients"].find(
+                {
+                    "transport": "shm",
+                    "tag_prefix": {"$nin": [None, ""]},
+                    "node_id": self.node_id,
+                }
+            )
+        )
+
+    def upsert_status(self, status: dict) -> None:
+        doc = {**status, "node_id": self.node_id}
+        self._finance["qmt_endpoint_status"].update_one(
+            {"node_id": self.node_id, "tag_prefix": doc["tag_prefix"]},
+            {
+                "$set": doc,
+                "$setOnInsert": {"created_at": datetime.now(timezone.utc)},
+            },
+            upsert=True,
+        )
+
+    def heartbeat_collector(self, payload: dict) -> None:
+        now = datetime.now(timezone.utc)
+        self._finance["qmt_nodes"].update_one(
+            {"node_id": self.node_id},
+            {
+                "$set": {**payload, "node_id": self.node_id, "updated_at": now},
+                "$setOnInsert": {"node_id": self.node_id, "created_at": now},
+            },
+            upsert=True,
+        )
+
+
+class HttpEndpointBackend:
+    """Reserved WAN transport (HTTPS API + per-node token). Not implemented."""
+
+    transport = TRANSPORT_HTTPS
+
+    def __init__(self, cfg: dict):
+        self.cfg = cfg
+        self.node_id = cfg.get("node_id")
+
+    def _reserved(self):
+        raise NodeTransportNotImplemented(
+            "node transport=https (WAN API) is reserved for a later phase; "
+            "use transport=mongo on the LAN for now"
+        )
+
+    def list_endpoints(self) -> list:
+        self._reserved()
+
+    def upsert_status(self, status: dict) -> None:
+        self._reserved()
+
+    def heartbeat_collector(self, payload: dict) -> None:
+        self._reserved()
+
+
+def create_endpoint_backend(cfg: dict, client=None):
+    transport = _normalize_transport(cfg.get("transport"))
+    if transport == TRANSPORT_HTTPS:
+        return HttpEndpointBackend({**cfg, "transport": transport})
+    if client is None:
+        uri = _opt_str(cfg.get("mongo_uri"))
+        if not uri:
+            raise NodeConfigError("mongo_uri missing for transport=mongo")
+        from pymongo import MongoClient
+
+        client = MongoClient(uri, serverSelectionTimeoutMS=5000, connectTimeoutMS=5000)
+    return MongoEndpointBackend(client, cfg["node_id"], cfg.get("mongo_db") or "finance")
 
 
 def acquire_single_instance(mutex_name: str):
@@ -269,6 +432,7 @@ def build_status(endpoint: dict, now_ts: float, now_dt: datetime) -> dict:
             detail = " ".join(parts)
 
     return {
+        "node_id": endpoint.get("node_id"),
         "endpoint_name": name,
         "broker": endpoint.get("broker"),
         "endpoint_kind": kind,
@@ -292,36 +456,26 @@ def build_status(endpoint: dict, now_ts: float, now_dt: datetime) -> dict:
     }
 
 
-def collect_once(finance, now_dt: datetime | None = None) -> int:
+def collect_once(backend, now_dt: datetime | None = None) -> int:
+    """Collect this node's shm endpoints and upsert (node_id, tag) status rows."""
     now_dt = now_dt or datetime.now()
-    now_ts = time.time()
-    docs = list(
-        finance["qmt_clients"].find(
-            {
-                "transport": "shm",
-                "tag_prefix": {"$nin": [None, ""]},
-            }
-        )
-    )
-    status_coll = finance["qmt_endpoint_status"]
+    now_ts = now_dt.timestamp()
+    docs = backend.list_endpoints()
     written = 0
     for doc in docs:
         try:
             status = build_status(doc, now_ts, now_dt)
-            status_coll.update_one(
-                {"tag_prefix": status["tag_prefix"]},
-                {
-                    "$set": status,
-                    "$setOnInsert": {"created_at": datetime.now(timezone.utc)},
-                },
-                upsert=True,
-            )
+            status["node_id"] = backend.node_id
+            backend.upsert_status(status)
             written += 1
             if not status["gateway_ok"]:
                 log.warning(
-                    "endpoint down: %s tag=%s reason=%s detail=%s",
-                    status["endpoint_name"], status["tag_prefix"],
-                    status["health_reason"], status["detail"],
+                    "endpoint down: node=%s %s tag=%s reason=%s detail=%s",
+                    backend.node_id,
+                    status["endpoint_name"],
+                    status["tag_prefix"],
+                    status["health_reason"],
+                    status["detail"],
                 )
         except Exception as exc:  # noqa: BLE001 - one bad endpoint must not stop the rest
             log.exception("endpoint %s collect failed: %s", doc.get("name"), exc)
@@ -343,10 +497,25 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     _ = mutex  # keep alive for process lifetime
 
-    env = load_win_env()
-    mongo_uri = os.environ.get("MONGO_URI") or env.get("MONGO_URI")
+    win_env = load_win_env()
+    env = {**win_env, **os.environ}
+    try:
+        node_cfg = load_node_config(ROOT, env)
+    except NodeConfigError as exc:
+        log.error("node config unusable: %s", exc)
+        return 1
+    transport = node_cfg.get("transport")
+    if transport == TRANSPORT_HTTPS:
+        log.error(
+            "node transport=https (WAN API) is reserved for a later phase; use transport=mongo now"
+        )
+        return 1
+    mongo_uri = _opt_str(node_cfg.get("mongo_uri"))
     if not mongo_uri:
-        log.error("MONGO_URI missing: put it in %s or the environment", ENV_FILE)
+        log.error(
+            "MONGO_URI missing: put mongo_uri in node config, %s, or the environment",
+            ENV_FILE,
+        )
         return 1
     try:
         from pymongo import MongoClient
@@ -354,16 +523,31 @@ def main(argv: list[str] | None = None) -> int:
         log.error("pymongo unavailable: %s", exc)
         return 1
     client = MongoClient(mongo_uri, serverSelectionTimeoutMS=5000, connectTimeoutMS=5000)
-    finance = client["finance"]
+    backend = create_endpoint_backend(node_cfg, client)
 
-    log.info("qmt endpoint monitor starting: pid=%s interval=%ss pid_host=%s",
-             os.getpid(), args.interval, socket.gethostname())
+    log.info(
+        "qmt endpoint monitor starting: pid=%s node=%s interval=%ss pid_host=%s",
+        os.getpid(), backend.node_id, args.interval, socket.gethostname(),
+    )
     try:
         while True:
             started = time.time()
             try:
-                written = collect_once(finance)
-                log.info("collected %d shm endpoints in %.2fs", written, time.time() - started)
+                written = collect_once(backend)
+                backend.heartbeat_collector(
+                    {
+                        "collector_host": socket.gethostname(),
+                        "collector_pid": os.getpid(),
+                        "collector_seen_at": time.time(),
+                    }
+                )
+                log.info(
+                    "node=%s collected %d shm endpoints in %.2fs",
+                    backend.node_id, written, time.time() - started,
+                )
+            except NodeTransportNotImplemented as exc:
+                log.error("%s", exc)
+                return 1
             except Exception as exc:  # noqa: BLE001
                 log.exception("collect cycle failed: %s", exc)
             if args.once:
