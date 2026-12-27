@@ -44,6 +44,9 @@ logger = logging.getLogger(__name__)
 # tushare ts_code -> global_market_daily symbol
 FX_CODES: Dict[str, str] = {
     "USDCNH.FXCM": "USDCNH=X",
+    # USD/HKD is only used to derive HKD->CNY (USDCNH / USDHKD) for the CNY
+    # valuation of HK-connect positions.
+    "USDHKD.FXCM": "USDHKD=X",
 }
 
 JOB_TYPE = "fx_daily_sync"
