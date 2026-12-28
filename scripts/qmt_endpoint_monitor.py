@@ -53,10 +53,13 @@ MUTEX_NAME = "Local\\QuantDataEngineQmtEndpointMonitor"
 
 COLLECT_SECONDS = 60.0
 HB_STALE_SECONDS = 150.0   # gateway prints hb every ~60s; >150s => down/hung
+HB_SCAN_LINES = 500        # 往回扫多少行找心跳（够覆盖几分钟的交错输出）
 READ_CHUNK_BYTES = 256 * 1024
 MAX_LOG_FILES = 3          # today + up to 2 previous days
 
 TS_RE = re.compile(r"^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})")
+# reqid 里带模型文件名：0D:\...\python\交易网关.py_0003008 -> 交易网关.py
+MODEL_FILE_RE = re.compile(r"python[\\/]([^\\/]+?\.py)(?:_|$)")
 MARKER_BY_TAG = {"QMTQ_": "QMTQ|"}
 DEFAULT_MARKER = "QMTEV|"
 NODE_CONFIG_FILENAME = "config.qmt_node.local.json"
@@ -291,11 +294,9 @@ def _reverse_lines(path: str, chunk_bytes: int = READ_CHUNK_BYTES):
         yield remainder
 
 
-def _parse_hb_line(line: bytes, marker: str, model_name: str):
-    """Return (data, ts) for a gateway heartbeat line, otherwise None."""
+def _parse_hb_line(line: bytes, marker: str):
+    """Return (data, ts, model_file) for a gateway heartbeat line, otherwise None."""
     if marker.encode("ascii") not in line:
-        return None
-    if model_name and model_name.encode("utf-8", "ignore") not in line:
         return None
     text = line.decode("utf-8", "replace")
     idx = text.find(marker)
@@ -330,7 +331,9 @@ def _parse_hb_line(line: bytes, marker: str, model_name: str):
                 ts = None
     if ts is None:
         return None
-    return data, ts
+    model_match = MODEL_FILE_RE.search(text)
+    model_file = model_match.group(1) if model_match else None
+    return data, ts, model_file
 
 
 def _formula_logs(log_dir: str, now: datetime) -> list:
@@ -354,26 +357,60 @@ def _formula_logs(log_dir: str, now: datetime) -> list:
 
 
 def find_latest_hb(log_dir: str, model_name: str, marker: str, now: datetime) -> dict:
-    """Scan newest FormulaOutput logs for the newest gateway hb line."""
+    """Scan newest FormulaOutput logs for the newest gateway hb line.
+
+    ``model_name`` 是注册表里登记的模型文件名。QMT 编辑器里重命名策略会新建
+    条目、日志 reqid 里的文件名随之改变，按 model_name 精确匹配就找不到心跳
+    （会把活着的端点误判成下线）。所以这里先按 model_name 精确匹配；匹配不到
+    时退回「同 marker 的唯一候选」，并标记 renamed=True（端点活着，只是注册表
+    里的名字过期）。同 marker 出现多个候选时（例如财通两个账户共用一个日志
+    目录）不做回退，报 ambiguous，避免把别的账户的心跳算到自己头上。
+    """
     if not log_dir or not os.path.isdir(log_dir):
         return {"found": False, "reason": "log_missing", "detail": "日志目录不存在：%s" % log_dir}
     paths = _formula_logs(log_dir, now)
     if not paths:
         return {"found": False, "reason": "log_missing", "detail": "日志文件不存在：%s" % log_dir}
+    candidates = {}
+    scanned = 0
     for path in paths:
         try:
             for line in _reverse_lines(path):
-                parsed = _parse_hb_line(line, marker, model_name)
-                if parsed is not None:
-                    data, ts = parsed
-                    return {
-                        "found": True,
-                        "data": data,
-                        "ts": ts,
-                        "path": path,
-                    }
+                scanned += 1
+                if scanned > HB_SCAN_LINES:
+                    break
+                parsed = _parse_hb_line(line, marker)
+                if parsed is None:
+                    continue
+                data, ts, model_file = parsed
+                if not model_name:
+                    return {"found": True, "data": data, "ts": ts, "path": path,
+                            "model_file": model_file, "renamed": False}
+                if model_file is not None:
+                    if model_file == model_name:
+                        return {"found": True, "data": data, "ts": ts, "path": path,
+                                "model_file": model_file, "renamed": False}
+                elif model_name.encode("utf-8", "ignore") in line:
+                    return {"found": True, "data": data, "ts": ts, "path": path,
+                            "model_file": model_file, "renamed": False}
+                key = model_file or "<unknown>"
+                candidates.setdefault(key, (data, ts, path))
         except OSError as exc:
             log.warning("read %s failed: %s", path, exc)
+        if scanned > HB_SCAN_LINES:
+            break
+    if len(candidates) == 1:
+        key, (data, ts, path) = next(iter(candidates.items()))
+        return {"found": True, "data": data, "ts": ts, "path": path,
+                "model_file": key, "renamed": True}
+    if len(candidates) > 1:
+        return {
+            "found": False,
+            "reason": "ambiguous",
+            "detail": "同一 marker 下有多个模型心跳（%s），登记的 model_name=%s 已失效" % (
+                "、".join(sorted(candidates)), model_name),
+            "candidates": sorted(candidates),
+        }
     return {
         "found": False,
         "reason": "no_hb",
@@ -392,6 +429,8 @@ def build_status(endpoint: dict, now_ts: float, now_dt: datetime) -> dict:
     marker = _marker_for(tag_prefix, kind)
 
     hb = find_latest_hb(log_dir, model_name, marker, now_dt)
+    renamed = bool(hb.get("renamed"))
+    actual_model = hb.get("model_file") or None
     gateway_ok = False
     model_ok = False
     map_ok = False
@@ -429,6 +468,13 @@ def build_status(endpoint: dict, now_ts: float, now_dt: datetime) -> dict:
                 parts.append("ticks=%s" % data.get("ticks"))
             if data.get("kline_slow"):
                 parts.append("kline_slow=%s" % data.get("kline_slow"))
+            if renamed:
+                # 端点是活的，只是注册表里的模型名过期了（QMT 里被改名）
+                health_reason = "model_name_stale"
+                parts.append(
+                    "model_name=%s 已失效，实际模型=%s（请更新 finance.qmt_clients.model_name）"
+                    % (model_name, actual_model)
+                )
             detail = " ".join(parts)
 
     return {
@@ -439,6 +485,7 @@ def build_status(endpoint: dict, now_ts: float, now_dt: datetime) -> dict:
         "transport": transport,
         "tag_prefix": tag_prefix,
         "model_name": model_name or None,
+        "actual_model_name": actual_model,
         "config_path": endpoint.get("config_path"),
         "terminal_name": endpoint.get("terminal_name"),
         "log_dir": log_dir or None,
@@ -475,6 +522,14 @@ def collect_once(backend, now_dt: datetime | None = None) -> int:
                     status["endpoint_name"],
                     status["tag_prefix"],
                     status["health_reason"],
+                    status["detail"],
+                )
+            elif status.get("health_reason") == "model_name_stale":
+                log.warning(
+                    "endpoint renamed: node=%s %s tag=%s detail=%s",
+                    backend.node_id,
+                    status["endpoint_name"],
+                    status["tag_prefix"],
                     status["detail"],
                 )
         except Exception as exc:  # noqa: BLE001 - one bad endpoint must not stop the rest

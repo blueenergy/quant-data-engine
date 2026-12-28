@@ -88,6 +88,65 @@ def test_build_status_marks_stale_hb_down(tmp_path):
     assert "心跳过期" in status["detail"]
 
 
+def test_build_status_survives_model_renamed_in_qmt(tmp_path):
+    """QMT 里改名后注册表 model_name 过期：端点是活的，不该报成下线。"""
+    now_dt = datetime.now()
+    day = now_dt.strftime("%Y%m%d")
+    when = now_dt.strftime("%Y-%m-%d %H:%M:%S")
+    _write_log(
+        tmp_path,
+        day,
+        [
+            _line(when, "交易网关.py", "QMTEV|",
+                  {"ev": "hb", "day": "20261228", "orders_enabled": True, "ticks": 10, "now": when}),
+        ],
+    )
+    endpoint = {
+        "name": "国信-交易网关",
+        "endpoint_kind": "trade_gateway",
+        "transport": "shm",
+        "tag_prefix": "QMTEV_GS_",
+        "model_name": "QMT_PROBE_STRATEGY.py",   # 过期名
+        "log_dir": str(tmp_path),
+        "enabled": True,
+    }
+    status = monitor.build_status(endpoint, now_dt.timestamp() + 5, now_dt)
+    assert status["gateway_ok"] is True
+    assert status["health_reason"] == "model_name_stale"
+    assert status["actual_model_name"] == "交易网关.py"
+    assert "model_name=QMT_PROBE_STRATEGY.py 已失效" in status["detail"]
+
+
+def test_build_status_reports_ambiguous_when_two_models_share_marker(tmp_path):
+    """同一 marker 下有两个模型且 model_name 过期：不做回退，报歧义。"""
+    now_dt = datetime.now()
+    day = now_dt.strftime("%Y%m%d")
+    when = now_dt.strftime("%Y-%m-%d %H:%M:%S")
+    _write_log(
+        tmp_path,
+        day,
+        [
+            _line(when, "融资账户.py", "QMTEV|",
+                  {"ev": "hb", "orders_enabled": True, "now": when}),
+            _line(when, "普通账户.py", "QMTEV|",
+                  {"ev": "hb", "orders_enabled": True, "now": when}),
+        ],
+    )
+    endpoint = {
+        "name": "财通-交易网关",
+        "endpoint_kind": "trade_gateway",
+        "transport": "shm",
+        "tag_prefix": "QMTEV_CT_",
+        "model_name": "旧名字.py",
+        "log_dir": str(tmp_path),
+        "enabled": True,
+    }
+    status = monitor.build_status(endpoint, now_dt.timestamp() + 5, now_dt)
+    assert status["gateway_ok"] is False
+    assert status["health_reason"] == "ambiguous"
+    assert "多个模型心跳" in status["detail"]
+
+
 def test_build_status_reports_log_missing(tmp_path):
     endpoint = {
         "name": "缺日志",
