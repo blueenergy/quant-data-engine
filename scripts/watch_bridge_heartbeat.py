@@ -99,14 +99,18 @@ def _send_dingtalk(subject: str, text_lines: list[str]) -> bool:
 def _is_trading_day(calendar, today: str) -> bool:
     doc = calendar.find_one({"trade_date": today}, {"_id": 0, "is_open": 1})
     if doc:
-        return int(doc.get("is_open") or 0) == 1
+        # is_open is int 1 on old rows and "1"/"0" after the 2026-11-10 rewrite.
+        return str(doc.get("is_open", 0)).strip().lower() in ("1", "true", "yes", "y", "open")
     # 日历缺失：退回周一~周五
     return datetime.strptime(today, "%Y%m%d").weekday() < 5
 
 
 def main() -> None:
     mongo_uri = _env("MONGO_URI", "mongodb://admin:changeme@localhost:27017/?authSource=admin")
-    data_db = _env("MONGO_DB", "quant_data")
+    # MONGO_DB in common.env points at the app DB (finance), where trade_calendar
+    # is empty — that silently fell through to the weekday fallback and reported
+    # a false OUTAGE on the 2027-01-01 holiday. Data DB has its own env name.
+    data_db = _env("DATA_DB_NAME") or "quant_data"
     realtime_db = _env("REALTIME_DB_NAME", "quant_realtime")
     client = MongoClient(mongo_uri, serverSelectionTimeoutMS=5000)
     calendar = client[data_db]["trade_calendar"]
