@@ -13,10 +13,15 @@ def _ms(value: str) -> int:
 
 
 class _Resp:
-    def __init__(self, payload):
+    def __init__(self, payload, *, status_code=200, headers=None, body=b""):
         self._payload = payload
+        self.status_code = status_code
+        self.headers = headers or {"Content-Type": "application/json;charset=UTF-8"}
+        self.content = body
 
     def json(self):
+        if self._payload is None:
+            raise ValueError("Expecting value: line 1 column 1 (char 0)")
         return self._payload
 
     def raise_for_status(self):
@@ -110,3 +115,45 @@ def test_fetch_deduplicates_and_honors_max_pages():
     docs = irm_cninfo.fetch_recent_qa(session=session, max_pages=1)
     assert len(docs) == 1
     assert len(session.calls) == 1
+
+
+def test_fetch_retries_page_with_empty_body(monkeypatch):
+    """A 200 with an empty body is a transient; retry the same page."""
+    monkeypatch.setattr(irm_cninfo.time, "sleep", lambda _s: None)
+    row = _row(indexId="1")
+    session = _Session(
+        [
+            _Resp(None, body=b"", headers={"Content-Type": "text/html"}),
+            _Resp({"results": [row], "totalPage": 1}),
+        ]
+    )
+    docs = irm_cninfo.fetch_recent_qa(session=session, max_pages=5)
+    assert [d["source_id"] for d in docs] == ["1"]
+    assert len(session.calls) == 2
+
+
+def test_fetch_keeps_collected_rows_when_later_page_is_unreadable(monkeypatch):
+    """Losing page 2 must not throw away page 1; the next run fills the gap."""
+    monkeypatch.setattr(irm_cninfo.time, "sleep", lambda _s: None)
+    page1 = _row(indexId="1")
+    session = _Session(
+        [
+            _Resp({"results": [page1], "totalPage": 10}),
+            _Resp(None, body=b"<html>busy</html>", headers={"Content-Type": "text/html"}),
+            _Resp(None, body=b"<html>busy</html>", headers={"Content-Type": "text/html"}),
+        ]
+    )
+    docs = irm_cninfo.fetch_recent_qa(session=session, max_pages=5)
+    assert [d["source_id"] for d in docs] == ["1"]
+    assert len(session.calls) == 3  # page 1, then two attempts on page 2
+
+
+def test_fetch_raises_when_first_page_is_unreadable(monkeypatch):
+    monkeypatch.setattr(irm_cninfo.time, "sleep", lambda _s: None)
+    session = _Session([_Resp(None, body=b""), _Resp(None, body=b"")])
+    try:
+        irm_cninfo.fetch_recent_qa(session=session, max_pages=5)
+    except RuntimeError as exc:
+        assert "page 1" in str(exc)
+    else:  # pragma: no cover - the call must fail
+        raise AssertionError("expected RuntimeError")

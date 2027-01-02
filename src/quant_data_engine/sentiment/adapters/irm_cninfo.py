@@ -127,6 +127,66 @@ def _all_updates_older(rows: Sequence[Dict[str, Any]], stop_before: Optional[dat
     return max(stamps) < stop_before.astimezone(BJ_TZ)
 
 
+def _fetch_page(
+    client: requests.Session,
+    page: int,
+    *,
+    page_size: int,
+    timeout: float,
+    attempts: int = 2,
+) -> Optional[Dict[str, Any]]:
+    """POST one search page and decode its JSON, retrying non-JSON bodies.
+
+    ``request_with_retry`` only covers transport errors and non-2xx statuses;
+    cninfo also answers ``200`` with an empty or HTML body when it throttles or
+    a gateway hiccups.  That is a per-page transient, so retry it here instead
+    of letting one bad body kill the whole source.
+
+    Returns the decoded payload, or ``None`` when every attempt was unreadable.
+    """
+    last_note = "no attempt made"
+    for attempt in range(1, attempts + 1):
+        resp = request_with_retry(
+            client,
+            "POST",
+            SEARCH_URL,
+            params={"_t": str(int(time.time() * 1000))},
+            data={
+                "pageNo": page,
+                "pageSize": page_size,
+                "searchTypes": "11",  # 11 = answered Q&A only
+                "highLight": "false",
+            },
+            timeout=timeout,
+        )
+        body = getattr(resp, "content", b"") or b""
+        try:
+            payload = resp.json()
+        except ValueError:  # includes json.JSONDecodeError
+            payload = None
+        if isinstance(payload, dict):
+            return payload
+        headers = getattr(resp, "headers", None) or {}
+        last_note = "status=%s content_type=%s bytes=%d head=%r" % (
+            getattr(resp, "status_code", "?"),
+            headers.get("Content-Type", ""),
+            len(body),
+            body[:200],
+        )
+        logger.warning(
+            "irm_cninfo page=%d attempt=%d/%d non-JSON body: %s",
+            page,
+            attempt,
+            attempts,
+            last_note,
+        )
+        if attempt < attempts:
+            time.sleep(float(attempt))
+
+    logger.error("irm_cninfo page=%d unreadable after %d attempts: %s", page, attempts, last_note)
+    return None
+
+
 def fetch_recent_qa(
     *,
     page_size: int = DEFAULT_PAGE_SIZE,
@@ -141,6 +201,11 @@ def fetch_recent_qa(
     ``stop_before`` is an Asia/Shanghai datetime.  Pagination is by
     ``updateDate`` (the index update timestamp); older pages are older, so a
     page whose newest update is already before the cursor ends the walk.
+
+    A page that stays unreadable after retries ends the walk and keeps the rows
+    already collected: the upsert is idempotent, so a partial batch is still
+    written and the next scheduled run fills the gap.  Only page 1 failing is
+    fatal, because then there is nothing to keep.
     """
     client = session or _session()
     rows: List[Dict[str, Any]] = []
@@ -149,20 +214,16 @@ def fetch_recent_qa(
     for page in range(1, max_pages + 1):
         if rate_limiter:
             rate_limiter.wait()
-        resp = request_with_retry(
-            client,
-            "POST",
-            SEARCH_URL,
-            params={"_t": str(int(time.time() * 1000))},
-            data={
-                "pageNo": page,
-                "pageSize": page_size,
-                "searchTypes": "11",  # 11 = answered Q&A only
-                "highLight": "false",
-            },
-            timeout=timeout,
-        )
-        payload = resp.json() or {}
+        payload = _fetch_page(client, page, page_size=page_size, timeout=timeout)
+        if payload is None:
+            if page == 1:
+                raise RuntimeError("irm_cninfo page 1 returned a non-JSON body after retries")
+            logger.warning(
+                "irm_cninfo page=%d unreadable; stopping with %d rows collected so far",
+                page,
+                len(rows),
+            )
+            break
         page_rows = payload.get("results") or []
         if not page_rows:
             break
